@@ -73,6 +73,18 @@ const PASSTHROUGH_STEPS: Record<string, { passthroughStep: "publishing" }> = {
   wordpress_site_tool_write: { passthroughStep: "publishing" },
 };
 
+// cinatra#5102: a registration states how the chat shows a call of the tool as
+// a step. The read proxy and the list tool declare the label the chat shows
+// when a call completes. The proxy's label names no ability, because the tool
+// name alone does not say which site ability a call reached. It is
+// presentation only: the model sees and calls the tools as before, and the
+// field grants and refuses nothing. Spread from a constant, like `outward`, so
+// an SDK config type without the field accepts it.
+const CHAT_STEPS: Record<string, { chatStep: { label?: string; hidden?: boolean } }> = {
+  wordpress_site_tool_call: { chatStep: { label: "WordPress action performed" } },
+  wordpress_site_tools_list: { chatStep: { label: "WordPress tools loaded" } },
+};
+
 export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
   const handlers = createWordPressPrimitiveHandlers();
 
@@ -96,6 +108,7 @@ export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
         inputSchema: meta.inputSchema,
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
+        ...(CHAT_STEPS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({
