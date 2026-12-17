@@ -91,14 +91,16 @@ describe("the site tools split into a read proxy and an outward write tool (cina
     expect(config!.outward).toEqual({});
   });
 
-  it("declares outward on wordpress_site_tool_write only", () => {
+  it("declares outward: {} on wordpress_site_tool_write only", () => {
     const configs = registeredConfigs();
     expect([...configs.keys()].sort()).toEqual([
       "wordpress_site_tool_call",
       "wordpress_site_tool_write",
       "wordpress_site_tools_list",
     ]);
-    const declared = [...configs].filter(([, config]) => "outward" in config).map(([name]) => name);
+    const declared = [...configs]
+      .filter(([, config]) => typeof config.outward === "object" && config.outward !== null)
+      .map(([name]) => name);
     expect(declared).toEqual(["wordpress_site_tool_write"]);
   });
 

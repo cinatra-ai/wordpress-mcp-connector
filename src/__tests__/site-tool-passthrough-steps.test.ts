@@ -3,8 +3,9 @@
 // a step when the tool's registration declares `passthroughStep`:
 //   - `wordpress_site_tool_write` declares "publishing" (served only to a
 //     publishing step whose card a person released) and keeps `outward: {}`;
-//   - `wordpress_site_tool_call` declares nothing yet: a "read" declaration
-//     waits until the host enforces the read class at execution.
+//   - `wordpress_site_tool_call` declares no `passthroughStep` yet: a "read"
+//     declaration waits until the host enforces the read class at execution.
+//     It states `outward: "none"` (cinatra#4515).
 // A flow template renders its arguments as text, so both tools also take the
 // ability's arguments as JSON text (`argsJson`).
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -89,10 +90,10 @@ describe("passthrough step declarations and JSON text arguments (cinatra#3745)",
   const write = (input: unknown) => call("wordpress_site_tool_write", input);
 
   describe("registry declarations", () => {
-    it("declares no passthroughStep and nothing outward on the read tool", () => {
+    it("declares no passthroughStep and outward: \"none\" on the read tool", () => {
       const config = registeredConfigs().get("wordpress_site_tool_call")!;
       expect("passthroughStep" in config).toBe(false);
-      expect("outward" in config).toBe(false);
+      expect(config.outward).toBe("none");
     });
 
     it("declares passthroughStep \"publishing\" on the write tool and keeps outward: {}", () => {
