@@ -50,11 +50,25 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 // behalf, so its registration declares `outward`: the host holds each call of
 // it during an agent run for the person's recorded decision. Its inputs carry
 // no stored item with a revision, so it names no subject. The read proxy and
-// the list tool declare nothing. A declaration only adds a hold; it never
-// authorizes a call, and a host that does not read the field ignores it.
+// the list tool state the opposite (below). A declaration only adds a hold; it
+// never authorizes a call, and a host that does not read the field ignores it.
 // Spread from a constant so an SDK config type without the field accepts it.
 const OUTWARD_TOOL_NAMES = new Set(["wordpress_site_tool_write"]);
 const OUTWARD = { outward: {} };
+
+// cinatra#4515: `wordpress_site_tool_call` and `wordpress_site_tools_list` state
+// the opposite, `outward: "none"`. The list tool reads the site's tool catalog.
+// The call tool is read-only: its handler forwards an ability only when it is a
+// known read AND the catalog row says read-only, through the host's guarded
+// read method, and refuses every other ability before the invoker (see
+// `readRow` and `callGuardedRead` in `./handlers`); writes and publishes go
+// through `wordpress_site_tool_write`. The statement lets the host tell "does
+// not act outward" from "nothing stated". It is a statement, not a permission:
+// the host still decides the tool by its own rules. A host older than SDK ABI
+// 2.9.0 cannot read the value and holds the tool during an agent run. Spread
+// from a constant like `outward` above.
+const NO_OUTWARD_TOOL_NAMES = new Set(["wordpress_site_tool_call", "wordpress_site_tools_list"]);
+const NO_OUTWARD = { outward: "none" as const };
 
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
@@ -107,6 +121,7 @@ export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
         description: meta.description,
         inputSchema: meta.inputSchema,
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
+        ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
         ...(CHAT_STEPS[name] ?? {}),
       },
