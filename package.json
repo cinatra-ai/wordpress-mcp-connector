@@ -136,6 +136,8 @@
       }
     },
     "consumes": [],
-    "mcpPrimitivePrefixes": ["wordpress_"]
+    "mcpPrimitivePrefixes": ["wordpress_"],
+    "connectionKeys": ["wordpress"],
+    "uiSurface": "bundled-react"
   }
 }
