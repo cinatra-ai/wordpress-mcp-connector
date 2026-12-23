@@ -18,6 +18,9 @@
  * absent, REPLACE only while still fixture-owned and the manifest changed, SKIP
  * if the user edited/trashed the post.
  *
+ * Ends with exit code 1 when the manifest is unusable or an item could not be
+ * saved, so the entrypoint does not report the site as ready.
+ *
  * Dev-only. Safe to re-run.
  */
 
@@ -41,13 +44,13 @@ function cinatra_wp_seed_checksum(string $type, string $title, string $content, 
 function cinatra_wp_seed_load_manifest(): array {
   $path = getenv('CINATRA_DEV_CONTENT_JSON') ?: '/opt/cinatra-dev-content/seed-content.json';
   if (!is_file($path)) {
-    cinatra_wp_seed_log("manifest not found at {$path} — skipping (mount seed-content.json into the container to enable)");
-    return [];
+    cinatra_wp_seed_log("manifest not found at {$path} (seed-content.json has to be mounted into the container)");
+    exit(1);
   }
   $data = json_decode((string) file_get_contents($path), TRUE);
   if (!is_array($data)) {
-    cinatra_wp_seed_log('manifest is not valid JSON — skipping');
-    return [];
+    cinatra_wp_seed_log('manifest is not valid JSON');
+    exit(1);
   }
   return $data;
 }
@@ -141,6 +144,7 @@ function cinatra_wp_seed_post(array $post, int $version): string {
     'post_status' => $status,
   ], TRUE);
   if (is_wp_error($updated)) {
+    cinatra_wp_seed_log(sprintf('seed update FAILED for %s: %s', $fixture_id, $updated->get_error_message()));
     return 'error';
   }
   cinatra_wp_seed_mark((int) $existing->ID, $fixture_id, $version);
@@ -148,15 +152,15 @@ function cinatra_wp_seed_post(array $post, int $version): string {
 }
 
 /**
- * Seed the WP MCP gateway acceptance-suite posts: two PUBLISHED posts
- * with distinct, ordered timestamps + one DRAFT. Independent of the content
- * manifest so it always runs. These give the ewpa/get-posts VERIFY a decisive
- * seed — newest-published-first ordering + publish-status filtering cannot
- * false-PASS on a single post. Idempotent: keyed by the fixture-id meta and left
- * untouched once created (respecting later user edits/trash via the same
- * provenance the manifest seeder uses).
+ * Seed the WP MCP gateway acceptance-suite posts: two PUBLISHED posts with
+ * distinct, ordered timestamps + one DRAFT. These give the ewpa/get-posts VERIFY
+ * a decisive seed — newest-published-first ordering + publish-status filtering
+ * cannot false-PASS on a single post. Idempotent: keyed by the fixture-id meta
+ * and left untouched once created (respecting later user edits/trash via the
+ * same provenance the manifest seeder uses). Returns the number of failed posts.
  */
-function cinatra_wp_seed_gateway_posts(int $version): void {
+function cinatra_wp_seed_gateway_posts(int $version): int {
+  $failed = 0;
   $now = (int) current_time('timestamp');
   $day = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
   // Distinct, clearly-ordered, always-in-the-past timestamps (avoids tie /
@@ -202,9 +206,11 @@ function cinatra_wp_seed_gateway_posts(int $version): void {
       cinatra_wp_seed_mark((int) $new_id, $spec['fixtureId'], $version);
       cinatra_wp_seed_log(sprintf('gateway post seeded: %s (%s, %s)', $spec['fixtureId'], $spec['status'], $local));
     } else {
+      $failed++;
       cinatra_wp_seed_log(sprintf('gateway post seed FAILED for %s: %s', $spec['fixtureId'], is_wp_error($new_id) ? $new_id->get_error_message() : 'no post id'));
     }
   }
+  return $failed;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,13 +220,13 @@ function cinatra_wp_seed_gateway_posts(int $version): void {
 $manifest = cinatra_wp_seed_load_manifest();
 $version = (int) ($manifest['version'] ?? 1);
 
-// Always seed the WP MCP gateway acceptance posts (independent of the manifest).
-cinatra_wp_seed_gateway_posts($version);
+// Always seed the WP MCP gateway acceptance posts.
+$gateway_failed = cinatra_wp_seed_gateway_posts($version);
 
 $posts = $manifest['wordpress']['posts'] ?? [];
 if (empty($posts)) {
-  cinatra_wp_seed_log('no wordpress fixtures in manifest — gateway posts seeded, nothing else to do');
-  return;
+  cinatra_wp_seed_log('no wordpress fixtures in manifest — nothing else to do');
+  exit($gateway_failed > 0 ? 1 : 0);
 }
 $counts = ['created' => 0, 'replaced' => 0, 'skipped' => 0, 'error' => 0];
 foreach ($posts as $post) {
@@ -246,3 +252,7 @@ cinatra_wp_seed_log(sprintf(
   $counts['skipped'],
   $counts['error'],
 ));
+
+if ($gateway_failed > 0 || $counts['error'] > 0) {
+  exit(1);
+}

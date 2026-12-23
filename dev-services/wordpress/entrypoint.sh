@@ -6,7 +6,12 @@ set -euo pipefail
 # background task waits for the WordPress files and the database, installs
 # WordPress when needed, makes sure the pinned MCP plugins are present, activates
 # the plugins, adds the demo content, and writes READY_FILE, which the health
-# check in ../compose.yml looks for.
+# check in ../compose.yml looks for. When a step fails, it logs an ERROR line and
+# writes no READY_FILE. Only the Cinatra plugin is optional.
+#
+# Bash ignores `set -e` in a function that is called in a condition or left of
+# `||`. All steps of the background task are, so each of them returns its own
+# failures.
 #
 # The image already holds the tools and the plugins (Dockerfile), so
 # install_tools and ensure_* normally do nothing. They fetch the same pinned,
@@ -133,9 +138,9 @@ configure_permalinks() {
   # pretty URL. Idempotent.
   log "Configuring pretty permalinks (so /wp-json/ REST routes serve)..."
   wp --path="$WP_PATH" --allow-root rewrite structure '/%postname%/' --hard \
-    >/dev/null 2>&1 || log "WARN: rewrite structure failed"
+    >/dev/null 2>&1 || { log "ERROR: rewrite structure failed"; return 1; }
   wp --path="$WP_PATH" --allow-root rewrite flush --hard \
-    >/dev/null 2>&1 || log "WARN: rewrite flush failed"
+    >/dev/null 2>&1 || { log "ERROR: rewrite flush failed"; return 1; }
 }
 
 plugin_is_complete() {
@@ -154,54 +159,72 @@ plugin_is_complete() {
 
 ensure_plugin() {
   # Idempotent ensure-at-pinned-artifact via a checksummed release ZIP. FAST-PATH:
-  # when the cinatra dev image baked the plugin, the official entrypoint has
-  # already copied a COMPLETE dir into the volume, so we skip without any network
-  # call. FALLBACK (warm pre-bake volume, or stock `wordpress:` image): download
-  # the pinned ZIP, verify sha256 (fail-closed), unzip, and — only when the ZIP
-  # does NOT bundle a vendor tree AND one is required — run composer install. An
-  # incomplete/absent dir is removed and re-fetched.
+  # the image has the plugin and the official entrypoint has already copied a
+  # COMPLETE dir into the volume, so we skip without any network call. FALLBACK
+  # (volume older than the image, or stock `wordpress:` image): fetch_plugin.
   #
   # Args: <name> <dir> <url> <sha256> <main-file-basename> <needs-vendor:0|1> <bundles-vendor:0|1>
-  local name="$1" dir="$2" url="$3" sha256="$4" main_file="$5" needs_vendor="$6" bundles_vendor="$7"
+  local name="$1" dir="$2" main_file="$5" needs_vendor="$6"
 
   if plugin_is_complete "$dir" "$main_file" "$needs_vendor"; then
     log "$name complete (baked/warm), skipping fetch."
     return 0
   fi
 
+  # The work folder is in the plugins folder, so the last step is a rename on one
+  # file system. WordPress ignores names that start with a dot.
+  local work rc=0
+  work="$(mktemp -d "$(dirname "$dir")/.fetch.XXXXXX")" \
+    || { log "ERROR: $name: no work folder"; return 1; }
+  fetch_plugin "$work" "$@" || rc=1
+  if [ "$rc" = "0" ] || [ ! -e "$work/old" ]; then
+    rm -rf "$work"
+  else
+    log "ERROR: $name: the previous folder could not be put back; it is in $work/old"
+  fi
+  return "$rc"
+}
+
+fetch_plugin() {
+  # Download the pinned ZIP, verify its sha256, unzip it, and — only when the ZIP
+  # does NOT bundle a vendor tree AND one is required — run composer install. The
+  # existing dir is replaced only after every step before has succeeded.
+  #
+  # Args: <work-dir>, then the arguments of ensure_plugin.
+  local work="$1" name="$2" dir="$3" url="$4" sha256="$5" main_file="$6" needs_vendor="$7" bundles_vendor="$8"
+  local zip="$work/plugin.zip" inner kept="the existing folder is unchanged"
+
   log "$name incomplete or absent — fetching pinned ZIP $url ..."
-  local tmpzip tmpdir inner
-  tmpzip="$(mktemp)"
-  tmpdir="$(mktemp -d)"
-  curl -fsSLo "$tmpzip" "$url"
-  # Fail-closed checksum verification (the authoritative remote-artifact check
-  # also runs in the Dockerfile bake; this covers the fallback path). The
-  # existing dir is only replaced AFTER download + checksum + unzip succeed, so
-  # a failed fetch leaves any partially-usable plugin tree in place.
-  echo "${sha256}  ${tmpzip}" | sha256sum -c -
-  unzip -q "$tmpzip" -d "$tmpdir"
+  curl -fsSLo "$zip" "$url" || { log "ERROR: $name: download failed; $kept"; return 1; }
+  echo "${sha256}  ${zip}" | sha256sum -c - || { log "ERROR: $name: wrong checksum; $kept"; return 1; }
+  mkdir "$work/new" && unzip -q "$zip" -d "$work/new" || { log "ERROR: $name: unzip failed; $kept"; return 1; }
   # The release ZIP contains a single top-level plugin dir; move it into place so
   # the target slug is correct regardless of the archive's inner dir name.
-  inner="$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-  if [ -z "$inner" ]; then
-    log "ERROR: $name ZIP contained no top-level directory — leaving existing tree untouched."
-    rm -rf "$tmpzip" "$tmpdir"
-    return 1
-  fi
-  rm -rf "$dir"
-  mv "$inner" "$dir"
-  rm -rf "$tmpzip" "$tmpdir"
+  inner="$(find "$work/new" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+  [ -n "$inner" ] || { log "ERROR: $name: no folder in the ZIP; $kept"; return 1; }
 
-  if [ "$needs_vendor" = "1" ] && [ "$bundles_vendor" != "1" ] && [ ! -f "$dir/vendor/autoload.php" ]; then
+  if [ "$needs_vendor" = "1" ] && [ "$bundles_vendor" != "1" ] && [ ! -f "$inner/vendor/autoload.php" ]; then
     log "Running composer install inside $name (ZIP did not bundle vendor)..."
     # --prefer-dist (zip, no per-package git clones), --no-scripts (no install-event
     # scripts at these pins). (No --no-audit: `composer install` runs no audit by
     # default and rejects the flag — it is update/require-only.)
-    (cd "$dir" && COMPOSER_ALLOW_SUPERUSER=1 composer install \
-      --no-dev --no-interaction --no-progress --prefer-dist --no-scripts)
+    (cd "$inner" && COMPOSER_ALLOW_SUPERUSER=1 composer install \
+      --no-dev --no-interaction --no-progress --prefer-dist --no-scripts) \
+      || { log "ERROR: $name: composer install failed; $kept"; return 1; }
   fi
 
-  chown -R www-data:www-data "$dir"
+  plugin_is_complete "$inner" "$main_file" "$needs_vendor" \
+    || { log "ERROR: $name: the ZIP is incomplete; $kept"; return 1; }
+  chown -R www-data:www-data "$inner" || { log "ERROR: $name: chown failed; $kept"; return 1; }
+
+  if [ -e "$dir" ]; then
+    mv "$dir" "$work/old" || { log "ERROR: $name: could not replace the folder"; return 1; }
+  fi
+  if ! mv "$inner" "$dir"; then
+    [ ! -e "$work/old" ] || mv "$work/old" "$dir"
+    log "ERROR: $name: could not put the new folder in place"
+    return 1
+  fi
 }
 
 ensure_mcp_adapter() {
@@ -221,6 +244,18 @@ ensure_enable_abilities_for_mcp() {
     "enable-abilities-for-mcp.php" "0" "1"
 }
 
+activate_plugin() {
+  # wp-cli ends with an error when the plugin is missing or does not load, and
+  # with success when it is already active. Arg: <plugin>.
+  local out
+  if ! out="$(wp --path="$WP_PATH" --allow-root plugin activate "$1" 2>&1)"; then
+    printf '%s\n' "$out"
+    log "ERROR: plugin $1 is not active"
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -v "already active" || true
+}
+
 activate_plugins() {
   log "Activating mcp-adapter + fixture-thirdparty-mcp + scale-smoke-plugin + enable-abilities-for-mcp + cinatra..."
   # Deterministic order (WP 6.9 core Abilities API is always loaded before
@@ -234,18 +269,19 @@ activate_plugins() {
   #                                    own dedicated first-class MCP server
   #                                    (activated BEFORE eafm for the same reason)
   #   4. enable-abilities-for-mcp   — exposes WP-core + registered abilities as MCP tools
-  #   5. cinatra                    — companion glue (bind-mounted)
-  # Activate individually so one failure doesn't block the rest; log result.
-  wp --path="$WP_PATH" --allow-root plugin activate mcp-adapter 2>&1 \
-    | grep -v "already active" || true
-  wp --path="$WP_PATH" --allow-root plugin activate fixture-thirdparty-mcp 2>&1 \
-    | grep -v "already active" || true
-  wp --path="$WP_PATH" --allow-root plugin activate scale-smoke-plugin 2>&1 \
-    | grep -v "already active" || true
-  wp --path="$WP_PATH" --allow-root plugin activate enable-abilities-for-mcp 2>&1 \
-    | grep -v "already active" || true
-  wp --path="$WP_PATH" --allow-root plugin activate cinatra 2>&1 \
-    | grep -v "already active" || true
+  #   5. cinatra                    — companion glue (bind-mounted, optional: a
+  #                                    clone the developer makes)
+  # Activate individually so one failure doesn't block the rest.
+  local plugin failed=0
+  for plugin in mcp-adapter fixture-thirdparty-mcp scale-smoke-plugin enable-abilities-for-mcp; do
+    activate_plugin "$plugin" || failed=1
+  done
+  if [ -f "$PLUGINS_DIR/cinatra/cinatra.php" ]; then
+    activate_plugin cinatra || failed=1
+  else
+    log "No clone of the Cinatra plugin is mounted — the site runs without it."
+  fi
+  return "$failed"
 }
 
 SEED_CONTENT_SCRIPT="/opt/cinatra-dev-content/seed-content.php"
@@ -254,29 +290,40 @@ SEED_CONTENT_JSON="/opt/cinatra-dev-content/seed-content.json"
 seed_content() {
   # Seed generic, fictional demo posts/pages (idempotent), layered on top of
   # WordPress core's default Hello-world post + Sample Page. The script +
-  # manifest are bind-mounted by ../compose.yml; skip cleanly if absent.
+  # manifest are bind-mounted by ../compose.yml; the script ends with an error
+  # when the manifest is unusable or an item could not be saved.
   if [ ! -f "$SEED_CONTENT_SCRIPT" ]; then
-    log "No dev-content seed script at $SEED_CONTENT_SCRIPT — skipping content seed"
-    return 0
+    log "ERROR: no dev-content seed script at $SEED_CONTENT_SCRIPT"
+    return 1
   fi
   log "Seeding generic dev content via wp eval-file..."
   CINATRA_DEV_CONTENT_JSON="$SEED_CONTENT_JSON" \
     wp --path="$WP_PATH" --allow-root eval-file "$SEED_CONTENT_SCRIPT" \
-    || log "WARN: dev content seeding failed (non-fatal)"
+    || { log "ERROR: dev content seeding failed"; return 1; }
+}
+
+bootstrap_steps() {
+  # Nothing works without WordPress itself; the later steps all run, so one start
+  # shows every failure.
+  local failed=0
+  wait_for_core_files || return 1
+  wait_for_config || return 1
+  wait_for_db || return 1
+  install_wp_core_if_needed || { log "ERROR: wp core install failed"; return 1; }
+  configure_permalinks || failed=1
+  ensure_mcp_adapter || failed=1
+  ensure_enable_abilities_for_mcp || failed=1
+  activate_plugins || failed=1
+  seed_content || failed=1
+  return "$failed"
 }
 
 bootstrap() {
-  wait_for_core_files || return 0
-  wait_for_config || return 0
-  wait_for_db || return 0
-  install_wp_core_if_needed || log "WARN: wp core install failed"
-  configure_permalinks || log "WARN: permalink config failed"
-  ensure_mcp_adapter || log "WARN: mcp-adapter ensure failed"
-  ensure_enable_abilities_for_mcp || log "WARN: enable-abilities-for-mcp ensure failed"
-  activate_plugins
-  seed_content
-  touch "$READY_FILE"
-  log "Bootstrap complete."
+  if bootstrap_steps && touch "$READY_FILE"; then
+    log "Bootstrap complete."
+  else
+    log "ERROR: Bootstrap failed (see the ERROR lines above). The health check does not pass."
+  fi
 }
 
 main() {
