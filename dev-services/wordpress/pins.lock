@@ -1,0 +1,33 @@
+{
+  "$comment": "The pins of the development WordPress: version, address and sha256 of every downloaded file, and the digest of the base image. Dockerfile, entrypoint.sh and ../compose.yml repeat these values; src/__tests__/dev-services.test.ts fails when one of them differs, so change all of them in the same commit. The image build checks each download against its sha256 and stops at a difference. `resolvedFrom` names the run in the Cinatra repository that read the values first.",
+  "schemaVersion": 1,
+  "resolvedFrom": {
+    "apiMap": "tests/e2e/wp-mcp-gateway/captures/adapter-0.5.0-api-map.json",
+    "runUrl": "https://github.com/cinatra-ai/cinatra/actions/runs/30199282018"
+  },
+  "baseImage": {
+    "ref": "wordpress:6.9-php8.3-apache",
+    "digest": "sha256:5d2c212561c4b5442ebc4d98933a9cbadcf3dee8888ed3fd9ed44667c27cc905"
+  },
+  "mcpAdapter": {
+    "version": "0.5.0",
+    "tag": "v0.5.0",
+    "commit": "7bfc49f46b3ea7544dded49d5a606089f825a80b",
+    "url": "https://github.com/WordPress/mcp-adapter/releases/download/v0.5.0/mcp-adapter.zip",
+    "sha256": "a13f253c7bf4314b6cce7e238be2d5857eee66242bfe5ff5cb5576f74dc41593",
+    "sizeBytes": 372587,
+    "bundlesVendor": true
+  },
+  "enableAbilitiesForMcp": {
+    "version": "2.0.20",
+    "url": "https://downloads.wordpress.org/plugin/enable-abilities-for-mcp.2.0.20.zip",
+    "sha256": "5c3a2b287c73d85503e5118957475fbec598c548f50bc873f05f0293a131553a",
+    "sizeBytes": 123755
+  },
+  "wpCli": {
+    "version": "2.12.0",
+    "tag": "v2.12.0",
+    "url": "https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar",
+    "sha256": "ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c"
+  }
+}

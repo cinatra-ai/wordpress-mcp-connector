@@ -53,7 +53,8 @@
   "devDependencies": {
     "@typescript-eslint/parser": "8.65.0",
     "eslint": "10.7.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "yaml": "^2.9.0"
   },
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
