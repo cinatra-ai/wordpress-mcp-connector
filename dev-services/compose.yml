@@ -1,0 +1,98 @@
+# WordPress for local development and demos of this connector.
+# Never for production: every login below is a fixed development value.
+#
+#   docker compose -f dev-services/compose.yml up -d --build --wait
+#
+# WordPress then answers on http://localhost:8080. Where the Cinatra plugin comes
+# from, how to change the ports and how to remove everything: README.md,
+# "Development services".
+#
+# The versions of WordPress, wp-cli and the MCP plugins are in
+# wordpress/pins.lock. At a change of the database image:
+#   docker buildx imagetools inspect mariadb:11.4
+#
+# The connector's development hook (src/dev-setup.ts) looks for the container
+# `cinatra-wordpress-1`, for port 8080 and for the user `admin`. With another
+# container prefix or port the services run, and you add the site on the settings
+# page.
+name: cinatra-wordpress-dev
+
+services:
+  wordpress-db:
+    image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0 # multi-arch
+    container_name: ${WORDPRESS_DEV_CONTAINER_PREFIX:-cinatra-wordpress}-db-1
+    # LOOPBACK ONLY: the passwords below are known to everybody.
+    ports:
+      - "127.0.0.1:${WORDPRESS_DEV_DB_PORT:-3307}:3306"
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: ${WORDPRESS_DEV_DB_PASSWORD:-wordpress}
+      MARIADB_ROOT_PASSWORD: ${WORDPRESS_DEV_DB_ROOT_PASSWORD:-wordpress-root}
+    volumes:
+      - cinatra-wordpress-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  wordpress:
+    container_name: ${WORDPRESS_DEV_CONTAINER_PREFIX:-cinatra-wordpress}-1
+    # The image has wp-cli and the MCP plugins built in (wordpress/Dockerfile).
+    # `pull_policy: build` keeps an image of the same name in a registry out.
+    build:
+      context: ./wordpress
+      args:
+        MCP_ADAPTER_VERSION: "0.5.0"
+        EAFM_VERSION: "2.0.20"
+        WP_CLI_VERSION: "2.12.0"
+    image: cinatra-wordpress-dev:6.9-php8.3
+    pull_policy: build
+    # LOOPBACK ONLY: the administrator's password is known to everybody.
+    ports:
+      - "127.0.0.1:${WORDPRESS_DEV_HTTP_PORT:-8080}:80"
+    environment:
+      WORDPRESS_DB_HOST: wordpress-db:3306
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ${WORDPRESS_DEV_DB_PASSWORD:-wordpress}
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_CONFIG_EXTRA: |
+        define( 'WP_ENVIRONMENT_TYPE', 'local' );
+      WP_DEV_URL: http://localhost:${WORDPRESS_DEV_HTTP_PORT:-8080}
+      WP_DEV_ADMIN_USER: admin
+      WP_DEV_ADMIN_PASS: ${WORDPRESS_DEV_ADMIN_PASSWORD:-admin}
+      # `dev@localhost` has no dot, so WordPress refuses it and never installs.
+      WP_DEV_ADMIN_EMAIL: dev@example.com
+      # Where the Cinatra plugin sends its server-side calls. Inside the
+      # container `localhost` is the container, so they go to this machine.
+      CINATRA_BASE_URL: ${WORDPRESS_DEV_CINATRA_URL:-http://host.docker.internal:3000}
+    volumes:
+      - cinatra-wordpress:/var/www/html
+      # The Cinatra plugin, a clone of its own repository. Without it the site
+      # runs, but the development hook and the widget do not.
+      - ${WORDPRESS_DEV_PLUGIN_DIR:-./wordpress-plugin}:/var/www/html/wp-content/plugins/cinatra
+      - ./wordpress/entrypoint.sh:/usr/local/bin/cinatra-wp-entrypoint.sh:ro
+      # The demo content, outside the web root.
+      - ./wordpress/seed-content.php:/opt/cinatra-dev-content/seed-content.php:ro
+      - ./wordpress/seed-content.json:/opt/cinatra-dev-content/seed-content.json:ro
+    entrypoint: ["/usr/local/bin/cinatra-wp-entrypoint.sh"]
+    command: ["apache2-foreground"]
+    # Healthy when the entrypoint has installed WordPress, activated the plugins
+    # and added the demo content, and the REST API answers.
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/cinatra-wp-ready && curl -fsS -o /dev/null http://localhost/wp-json/"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      wordpress-db:
+        condition: service_healthy
+    # `host.docker.internal` is this machine. WordPress is the service that calls
+    # Cinatra; Docker Engine on Linux knows the name only through this mapping.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  cinatra-wordpress-db:
+  cinatra-wordpress:

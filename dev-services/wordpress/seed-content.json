@@ -1,0 +1,29 @@
+{
+  "$comment": "Demo posts and pages that seed-content.php adds to the development WordPress. All content is fictional and generic; never put a real brand here. Each item has a stable fixtureId. Raise `version` to apply a change to items that nobody has edited.",
+  "version": 1,
+  "wordpress": {
+    "posts": [
+      {
+        "fixtureId": "wp-post-welcome",
+        "postType": "post",
+        "title": "Welcome to your demo blog",
+        "status": "publish",
+        "content": "<p>This generic demo post is seeded into your local development WordPress so the connector has real content to work with. It is fictional and safe to edit or delete.</p><p>Try asking the Cinatra assistant to draft a follow-up post — a WordPress draft will appear in your admin area.</p>"
+      },
+      {
+        "fixtureId": "wp-post-product-update",
+        "postType": "post",
+        "title": "Brightwater Logistics streamlines publishing",
+        "status": "publish",
+        "content": "<p>Brightwater Logistics — a fictional demo company — has rolled out a simpler publishing workflow for its marketing team. This placeholder post exists only in your local dev environment.</p>"
+      },
+      {
+        "fixtureId": "wp-page-about",
+        "postType": "page",
+        "title": "About this demo",
+        "status": "publish",
+        "content": "<p>This page is part of the generic dev fixtures. It demonstrates the WordPress <em>page</em> post type alongside the seeded posts. None of this content represents a real organisation.</p>"
+      }
+    ]
+  }
+}
