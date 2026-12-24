@@ -15,8 +15,8 @@ coverage/
 .env
 .env.*
 
-# The clone of the Cinatra plugin that dev-services/compose.yml mounts
-dev-services/wordpress-plugin/
+# The clone of the Cinatra plugin that cinatra/dev/services/compose.yml mounts
+cinatra/dev/services/wordpress-plugin/
 
 # Editor / OS
 .vscode/
