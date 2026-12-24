@@ -4,8 +4,8 @@
 #   docker compose -f cinatra/dev/services/compose.yml up -d --build --wait
 #
 # WordPress then answers on http://localhost:8080. Where the Cinatra plugin comes
-# from, how to change the ports and how to remove everything: README.md,
-# "Development services".
+# from, how to change the ports and how to remove everything:
+# cinatra/dev/README.md.
 #
 # The versions of WordPress, wp-cli and the MCP plugins are in
 # wordpress/pins.lock. At a change of the database image:
@@ -70,8 +70,9 @@ services:
     volumes:
       - cinatra-wordpress:/var/www/html
       # The Cinatra plugin, a clone of its own repository. Without it the site
-      # runs, but the development hook and the widget do not.
-      - ${WORDPRESS_DEV_PLUGIN_DIR:-./wordpress-plugin}:/var/www/html/wp-content/plugins/cinatra
+      # runs, but the development hook and the widget do not. The folder is
+      # written out: Cinatra's demo setup refuses a variable in a mount.
+      - ./wordpress-plugin:/var/www/html/wp-content/plugins/cinatra
       - ./wordpress/entrypoint.sh:/usr/local/bin/cinatra-wp-entrypoint.sh:ro
       # The demo content, outside the web root.
       - ./wordpress/seed-content.php:/opt/cinatra-dev-content/seed-content.php:ro
