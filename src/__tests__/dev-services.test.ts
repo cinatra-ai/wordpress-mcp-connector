@@ -23,6 +23,7 @@ type Service = {
   network_mode?: string;
   extends?: unknown;
   ports?: Port[];
+  volumes?: unknown[];
   extra_hosts?: string[];
   environment?: Record<string, string>;
 };
@@ -123,6 +124,10 @@ describe("dev-services/compose.yml", () => {
     });
     // A service on the network of the host needs no port mapping to be reachable.
     for (const [name, s] of Object.entries(services)) expect(byDefault(s.network_mode), name).not.toBe("host");
+  });
+
+  it("writes out the folder of the Cinatra plugin: Cinatra's demo setup refuses a variable in a mount", () => {
+    expect(services.wordpress.volumes).toContain("./wordpress-plugin:/var/www/html/wp-content/plugins/cinatra");
   });
 
   it("lets WordPress, the service that calls Cinatra, reach the host", () => {

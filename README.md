@@ -22,7 +22,6 @@ Set a variable in the shell or in `dev-services/.env` (git ignores the file):
 | `WORDPRESS_DEV_ADMIN_PASSWORD` | `admin` | Password of the WordPress user `admin`; set it before the first start |
 | `WORDPRESS_DEV_DB_PASSWORD` | `wordpress` | Password of the database user `wordpress`; set it before the first start |
 | `WORDPRESS_DEV_DB_ROOT_PASSWORD` | `wordpress-root` | Password of the database user `root`; set it before the first start |
-| `WORDPRESS_DEV_PLUGIN_DIR` | `./wordpress-plugin` | Folder of the Cinatra plugin, relative to `dev-services/` |
 | `WORDPRESS_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the plugin sends its server-side calls; the plugin accepts only `localhost`, `127.0.0.1` and `host.docker.internal` as the host |
 
 Cinatra's development setup finds WordPress by the container name `cinatra-wordpress-1` and port 8080. With another prefix or port, add the site on the settings page.
