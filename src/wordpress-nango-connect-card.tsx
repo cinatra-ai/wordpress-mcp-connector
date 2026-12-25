@@ -1,11 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import NangoFrontend from "@nangohq/frontend";
 import type { NangoFrontendConfig } from "@cinatra-ai/sdk-ui/marketplace";
 import { toast } from "@cinatra-ai/sdk-ui/toast";
-import { Badge, Button, InputGroup, InputGroupAddon, InputGroupInput } from "@cinatra-ai/design-primitives";
+import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
+import {
+  Button,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@cinatra-ai/design-primitives";
 import { LinkIcon } from "lucide-react";
 
 export function WordPressNangoConnectCard({
@@ -16,6 +25,7 @@ export function WordPressNangoConnectCard({
   connectionServiceReady?: boolean;
 }) {
   const router = useRouter();
+  const fieldId = useId();
   const [siteUrl, setSiteUrl] = useState("");
   const [pending, setPending] = useState(false);
   const ready = connectionServiceReady ?? Boolean(nangoFrontendConfig?.apiURL);
@@ -106,38 +116,33 @@ export function WordPressNangoConnectCard({
   }
 
   return (
-    <div className="mt-6 rounded-panel border border-line bg-surface px-5 py-5">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-lg font-semibold text-foreground">Connect site</p>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Enter your WordPress site domain, then provide the WordPress username and application password in the connection flow.
-          </p>
-        </div>
-        <Badge variant="secondary">Preferred</Badge>
-      </div>
-
-      <div className="mt-5 flex flex-wrap gap-3">
-        <InputGroup className="min-w-[18rem] flex-1">
+    // The form of the Setup tab stands on the page, with no card around it
+    // (app-connectors.html §II "Multiple connections").
+    <div>
+      <Field className="gap-1.5">
+        <FieldLabel htmlFor={fieldId}>WordPress site domain</FieldLabel>
+        <InputGroup>
           <InputGroupAddon>
             <LinkIcon aria-hidden="true" />
           </InputGroupAddon>
           <InputGroupInput
+            id={fieldId}
             type="url"
             value={siteUrl}
             onChange={(event) => setSiteUrl(event.target.value)}
             placeholder="https://example.com"
+            aria-describedby={`${fieldId}-help`}
+            className="font-mono"
           />
         </InputGroup>
-        <Button
-          type="button"
-          onClick={handleConnect}
-          disabled={pending}
-          className="rounded-control bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-surface-strong hover:text-foreground disabled:cursor-not-allowed disabled:opacity-70"
-        >
-          {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
-        </Button>
-      </div>
+        <FieldDescription id={`${fieldId}-help`}>
+          Enter your WordPress site domain, then provide the WordPress username and application password in the connection flow.
+        </FieldDescription>
+      </Field>
+      <Button type="button" onClick={handleConnect} disabled={pending} className="mt-[22px]">
+        {ready ? <PlugConnected data-icon="inline-start" aria-hidden="true" /> : null}
+        {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
+      </Button>
     </div>
   );
 }

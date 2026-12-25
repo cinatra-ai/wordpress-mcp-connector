@@ -24,7 +24,7 @@
 // non-administrator." There is no code path in this component that renders an
 // empty/absent card.
 
-import { TriangleAlert } from "lucide-react";
+import { CircleCheck, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle, Badge } from "@cinatra-ai/design-primitives";
 import type { ConnectedSiteMetadata } from "./deps";
 
@@ -121,11 +121,16 @@ export function WordPressLeastPrivilegeCard({ metadata }: WordPressLeastPrivileg
     <Alert
       data-testid="least-privilege-card"
       data-tone={descriptor.tone}
-      className="mt-3"
     >
-      {descriptor.tone === "ok" ? null : <TriangleAlert aria-hidden="true" />}
-      <AlertTitle className="flex flex-wrap items-start justify-between gap-3">
-        <span>{descriptor.title}</span>
+      {/* Every role notice is led by an icon, and the icon says which it is. */}
+      {descriptor.tone === "ok" ? (
+        <CircleCheck aria-hidden="true" />
+      ) : (
+        <TriangleAlert aria-hidden="true" />
+      )}
+      {/* `flex!`: the retro theme cuts an alert title after one line. */}
+      <AlertTitle className="flex! flex-wrap items-start justify-between gap-x-3 gap-y-1">
+        <span className="min-w-0 flex-1 basis-48">{descriptor.title}</span>
         <Badge variant={BADGE_VARIANT[descriptor.tone]}>{descriptor.badgeLabel}</Badge>
       </AlertTitle>
       <AlertDescription>

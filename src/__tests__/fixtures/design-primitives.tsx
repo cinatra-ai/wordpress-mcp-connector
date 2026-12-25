@@ -39,3 +39,39 @@ export function InputGroupAddon({ align: _align, ...props }: React.ComponentProp
 export function InputGroupInput(props: React.ComponentProps<"input">) {
   return <input data-slot="input-group-input" {...props} />;
 }
+
+export function Card({ size = "default", ...props }: React.ComponentProps<"div"> & { size?: string }) {
+  return <div data-slot="card" data-size={size} {...props} />;
+}
+
+export function CardHeader(props: React.ComponentProps<"div">) {
+  return <div data-slot="card-header" {...props} />;
+}
+
+export function CardTitle(props: React.ComponentProps<"div">) {
+  return <div data-slot="card-title" {...props} />;
+}
+
+export function CardDescription(props: React.ComponentProps<"div">) {
+  return <div data-slot="card-description" {...props} />;
+}
+
+export function CardContent(props: React.ComponentProps<"div">) {
+  return <div data-slot="card-content" {...props} />;
+}
+
+export function Field(props: React.ComponentProps<"div">) {
+  return <div data-slot="field" {...props} />;
+}
+
+export function FieldLabel(props: React.ComponentProps<"label">) {
+  return <label data-slot="field-label" {...props} />;
+}
+
+export function FieldDescription(props: React.ComponentProps<"p">) {
+  return <p data-slot="field-description" {...props} />;
+}
+
+export function FieldError(props: React.ComponentProps<"div">) {
+  return <div data-slot="field-error" role="alert" {...props} />;
+}
