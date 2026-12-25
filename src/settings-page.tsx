@@ -17,7 +17,7 @@ import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 // narrower right = the connection(s) status card (§II).
 import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";
 // The shared connection parts of §II "Multiple connections": the status card
-// of the Setup tab, the list of the Connections tab and its solid badge.
+// of the Setup tab, the list of the Connections tab and its status badge.
 import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
 import { ConnectionStatusBadge } from "@cinatra-ai/sdk-ui/connection-status-badge";
 import { ConnectionsList } from "@cinatra-ai/sdk-ui/connections-list";
