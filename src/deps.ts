@@ -270,6 +270,9 @@ export type NativeReadInjectionExplain = {
   /** Wire-tool names that currently pass every verification conjunct. */
   verifiedNames: string[];
   ejected: NativeReadInjectionEjection[];
+  /** Present when the host could not read the site's catalog. The empty
+   * `verifiedNames` is then no verdict on the site's tools. */
+  previewUnavailableReason?: string;
 };
 
 // ---------------------------------------------------------------------------

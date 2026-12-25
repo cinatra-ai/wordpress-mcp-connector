@@ -25,7 +25,17 @@
 import { useActionState } from "react";
 import { useFormStatus } from "react-dom";
 
-import { Badge, Button, Input } from "@cinatra-ai/design-primitives";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  FieldError,
+  Input,
+} from "@cinatra-ai/design-primitives";
 import { installCatalogPluginRemoteAction } from "./setup-actions";
 import type { InstallCatalogPluginOutcome } from "./deps";
 
@@ -54,63 +64,58 @@ export function WordPressRemoteAssistInstallCard({
   );
 
   return (
-    <div
-      data-testid="remote-assist-install-card"
-      className="mt-4 rounded-panel border border-line bg-surface px-4 py-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-foreground">Remote-assist plugin install</p>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+    <Card size="sm" data-testid="remote-assist-install-card">
+      <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <CardTitle role="heading" aria-level={4}>
+            Remote-assist plugin install
+          </CardTitle>
+          <CardDescription className="mt-1">
             Ask this site to install {CATALOG_PLUGIN_DISPLAY_NAME} from the WordPress.org plugin
             directory, using the connected Application Password. Installed inactive — activating it
             is always a separate, manual step in this site&apos;s wp-admin. WordPress&apos;s own
             permission check on the connected user decides whether this can succeed.
-          </p>
+          </CardDescription>
         </div>
         {result?.outcome === "installed" ? <Badge variant="success">Installed</Badge> : null}
-      </div>
+      </CardHeader>
 
-      {!available ? (
-        <p className="mt-3 text-xs text-muted-foreground">Not available on this Cinatra version.</p>
-      ) : (
-        <>
-          <form action={formAction} className="mt-3">
-            <Input type="hidden" name="instanceId" value={instanceId} />
-            <RemoteAssistSubmit />
-          </form>
+      <CardContent className="flex flex-col gap-3">
+        {!available ? (
+          <p className="text-sm text-muted-foreground">Not available on this Cinatra version.</p>
+        ) : (
+          <>
+            <form action={formAction}>
+              <Input type="hidden" name="instanceId" value={instanceId} />
+              <RemoteAssistSubmit />
+            </form>
 
-          {result?.outcome === "installed" ? (
-            <p data-testid="remote-assist-success" className="mt-3 text-xs text-muted-foreground">
-              Installed {result.plugin} (WordPress reported HTTP {result.status}). Activate it from
-              this site&apos;s wp-admin Plugins screen when you&apos;re ready.
-            </p>
-          ) : null}
-          {result?.outcome === "forbidden" ? (
-            // The 403 is surfaced truthfully and terminally: no retry, no
-            // credential prompt, and — deliberately — no suggestion to
-            // reconnect a more-privileged user, which would cut against this
-            // program's own least-privilege posture. The manual wp-admin path
-            // (performed by someone who already holds the capability on the
-            // site itself) is the only remediation offered.
-            <p
-              data-testid="remote-assist-forbidden"
-              className="mt-3 text-xs text-destructive"
-              role="alert"
-            >
-              Your connected WordPress user can&apos;t install plugins. Install{" "}
-              {CATALOG_PLUGIN_DISPLAY_NAME} manually from this site&apos;s wp-admin Plugins screen, or
-              ask a site administrator to do it there.
-            </p>
-          ) : null}
-          {result?.outcome === "error" ? (
-            <p data-testid="remote-assist-error" className="mt-3 text-xs text-destructive" role="alert">
-              {result.wpMessage}
-            </p>
-          ) : null}
-        </>
-      )}
-    </div>
+            {result?.outcome === "installed" ? (
+              <p data-testid="remote-assist-success" className="text-sm text-muted-foreground">
+                Installed {result.plugin} (WordPress reported HTTP {result.status}). Activate it from
+                this site&apos;s wp-admin Plugins screen when you&apos;re ready.
+              </p>
+            ) : null}
+            {result?.outcome === "forbidden" ? (
+              // The 403 is surfaced truthfully and terminally: no retry, no
+              // credential prompt, and — deliberately — no suggestion to
+              // reconnect a more-privileged user, which would cut against this
+              // program's own least-privilege posture. The manual wp-admin path
+              // (performed by someone who already holds the capability on the
+              // site itself) is the only remediation offered.
+              <FieldError data-testid="remote-assist-forbidden">
+                Your connected WordPress user can&apos;t install plugins. Install{" "}
+                {CATALOG_PLUGIN_DISPLAY_NAME} manually from this site&apos;s wp-admin Plugins screen, or
+                ask a site administrator to do it there.
+              </FieldError>
+            ) : null}
+            {result?.outcome === "error" ? (
+              <FieldError data-testid="remote-assist-error">{result.wpMessage}</FieldError>
+            ) : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

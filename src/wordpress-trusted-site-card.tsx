@@ -23,8 +23,22 @@
 
 import { useEffect, useState } from "react";
 
-import { Badge, Button, Input } from "@cinatra-ai/design-primitives";
+import { TriangleAlert } from "lucide-react";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+} from "@cinatra-ai/design-primitives";
 import { setWordPressTrustedSiteModeAction } from "./setup-actions";
+import { SITE_READ_PROBLEM_TEXT, type SiteReadProblem } from "./site-read-problem";
 import type {
   NativeReadInjectionExplain,
   NativeReadInjectionPolicyView,
@@ -57,15 +71,21 @@ export type WordPressTrustedSiteCardProps = {
   instanceName: string;
   /** `null` ⇒ the host does not expose trusted-site mode (feature unavailable). */
   policy: NativeReadInjectionPolicyView | null;
+  /** Why `policy` is `null`, when the host exposes the opt-in all the same. */
+  policyProblem?: SiteReadProblem | null;
   /** `null` ⇒ the host does not expose the dry-run preview (older host). */
   explain: NativeReadInjectionExplain | null;
+  /** Why `explain` is `null`, when the host exposes the preview all the same. */
+  explainProblem?: SiteReadProblem | null;
 };
 
 export function WordPressTrustedSiteCard({
   instanceId,
   instanceName,
   policy,
+  policyProblem,
   explain,
+  explainProblem,
 }: WordPressTrustedSiteCardProps) {
   const [ceremonyOpen, setCeremonyOpen] = useState(false);
 
@@ -85,96 +105,119 @@ export function WordPressTrustedSiteCard({
 
   if (!policy) {
     return (
-      <div
-        data-testid="trusted-site-unavailable"
-        className="mt-4 rounded-panel border border-dashed border-line px-4 py-3"
-      >
-        <p className="text-[13px] font-semibold text-foreground">Trusted-site mode</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Not available on this Cinatra version. No tools are injected for this site.
-        </p>
-      </div>
+      <Card size="sm" data-testid="trusted-site-unavailable">
+        <CardHeader>
+          <CardTitle role="heading" aria-level={4}>
+            Trusted-site mode
+          </CardTitle>
+          <CardDescription>
+            {policyProblem
+              ? SITE_READ_PROBLEM_TEXT[policyProblem]
+              : "Not available on this Cinatra version. No tools are injected for this site."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
     );
   }
 
-  const previewAvailable = explain !== null;
-  const verifiedCount = explain?.verifiedNames.length ?? 0;
-  const previewText = previewAvailable
-    ? verifiedCount === 0
-      ? "No tools qualify for direct injection yet."
-      : `${verifiedCount} ${verifiedCount === 1 ? "tool qualifies" : "tools qualify"} for direct injection.`
-    : "Preview unavailable on this Cinatra version — no tools are injected.";
+  const previewText = previewSentence(explain, explainProblem);
 
   const triggerLabel = consentStale ? "Review and re-acknowledge" : "Enable trusted-site mode";
   const confirmLabel = consentStale ? "Re-acknowledge and keep on" : "Confirm and enable";
 
   return (
-    <div
-      data-testid="trusted-site-card"
-      className="mt-4 rounded-panel border border-line bg-surface px-4 py-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-foreground">Trusted-site mode</p>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+    <Card size="sm" data-testid="trusted-site-card">
+      <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <CardTitle role="heading" aria-level={4}>
+            Trusted-site mode
+          </CardTitle>
+          <CardDescription className="mt-1">
             Let this site&apos;s descriptor-verified read tools run directly at the model
             provider. Off by default; writes always stay on Cinatra&apos;s governed path.
-          </p>
+          </CardDescription>
         </div>
         <div className="flex flex-none items-center gap-2">
           {isOn ? <Badge variant="success">On</Badge> : <Badge variant="secondary">Off</Badge>}
           {consentStale ? <Badge variant="warning">Re-acknowledge required</Badge> : null}
         </div>
-      </div>
+      </CardHeader>
 
-      {/* Live preview — derived from the dry-run count, never hardcoded. */}
-      <p data-testid="trusted-site-preview" className="mt-3 text-xs text-muted-foreground">
-        {previewText}
-      </p>
+      <CardContent className="flex flex-col gap-3">
+        {/* Live preview — derived from the dry-run count, never hardcoded. */}
+        <p data-testid="trusted-site-preview" className="text-sm text-muted-foreground">
+          {previewText}
+        </p>
 
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        {isOn ? (
-          <form action={setWordPressTrustedSiteModeAction}>
-            <Input type="hidden" name="instanceId" value={instanceId} />
-            <Input type="hidden" name="mode" value="off" />
-            <Button type="submit" formNoValidate variant="outline">
-              Disable
-            </Button>
-          </form>
-        ) : null}
-        {needsAck && !ceremonyOpen ? (
-          <Button type="button" variant="outline" onClick={() => setCeremonyOpen(true)}>
-            {triggerLabel}
-          </Button>
-        ) : null}
-      </div>
-
-      {ceremonyOpen && needsAck ? (
-        <div
-          data-testid="trusted-site-disclosure"
-          data-corner="box"
-          className="mt-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3"
-        >
-          <p className="text-[13px] font-semibold text-foreground">
-            Before you enable — read this (disclosure {TRUSTED_SITE_DISCLOSURE_V1.version})
-          </p>
-          <p className="mt-2 text-xs leading-5 text-muted-foreground">
-            {TRUSTED_SITE_DISCLOSURE_V1.text}
-          </p>
-          <div className="mt-3 flex flex-wrap gap-3">
-            <form action={setWordPressTrustedSiteModeAction}>
-              <Input type="hidden" name="instanceId" value={instanceId} />
-              <Input type="hidden" name="mode" value="trusted_site" />
-              <Button type="submit" formNoValidate>
-                {confirmLabel}
+        {isOn || (needsAck && !ceremonyOpen) ? (
+          <div className="flex flex-wrap items-center gap-3">
+            {isOn ? (
+              <form action={setWordPressTrustedSiteModeAction}>
+                <Input type="hidden" name="instanceId" value={instanceId} />
+                <Input type="hidden" name="mode" value="off" />
+                <Button type="submit" formNoValidate variant="outline">
+                  Disable
+                </Button>
+              </form>
+            ) : null}
+            {needsAck && !ceremonyOpen ? (
+              <Button type="button" variant="outline" onClick={() => setCeremonyOpen(true)}>
+                {triggerLabel}
               </Button>
-            </form>
-            <Button type="button" variant="ghost" onClick={() => setCeremonyOpen(false)}>
-              Cancel
-            </Button>
+            ) : null}
           </div>
-        </div>
-      ) : null}
-    </div>
+        ) : null}
+
+        {ceremonyOpen && needsAck ? (
+          <Alert data-testid="trusted-site-disclosure">
+            <TriangleAlert aria-hidden="true" />
+            {/* `block!`: the retro theme cuts an alert title after one line. */}
+            <AlertTitle className="block!">
+              Before you enable — read this (disclosure {TRUSTED_SITE_DISCLOSURE_V1.version})
+            </AlertTitle>
+            <AlertDescription>
+              <p className="mb-0!">{TRUSTED_SITE_DISCLOSURE_V1.text}</p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <form action={setWordPressTrustedSiteModeAction}>
+                  <Input type="hidden" name="instanceId" value={instanceId} />
+                  <Input type="hidden" name="mode" value="trusted_site" />
+                  <Button type="submit" formNoValidate>
+                    {confirmLabel}
+                  </Button>
+                </form>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="text-foreground"
+                  onClick={() => setCeremonyOpen(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </CardContent>
+    </Card>
   );
+}
+
+/** What the dry run says about this site, or why it says nothing. */
+function previewSentence(
+  explain: NativeReadInjectionExplain | null,
+  problem: SiteReadProblem | null | undefined,
+): string {
+  if (!explain) {
+    if (problem === "refused") return SITE_READ_PROBLEM_TEXT.refused;
+    if (problem === "failed") return "The preview could not be loaded. Reload the page to try again.";
+    return "Preview unavailable on this Cinatra version — no tools are injected.";
+  }
+  if (explain.previewUnavailableReason) {
+    // The host could not read the site's catalog. The same reading stands
+    // before every injection, so nothing is injected either.
+    return "The preview could not be loaded. No tools are injected.";
+  }
+  const count = explain.verifiedNames.length;
+  if (count === 0) return "No tools qualify for direct injection yet.";
+  return `${count} ${count === 1 ? "tool qualifies" : "tools qualify"} for direct injection.`;
 }

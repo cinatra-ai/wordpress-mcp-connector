@@ -1,6 +1,14 @@
 import Link from "next/link";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
-import { Button, Input, Badge } from "@cinatra-ai/design-primitives";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@cinatra-ai/design-primitives";
 // The connector setup PAGE shell — renders the page header AND content in the
 // SAME centered Wide column (max-w-3xl · 768px), so the header's left edge
 // aligns with the content frame (app-connectors.html §II).
@@ -8,11 +16,16 @@ import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 // The shared two-column Setup body — wider left = configuration fields,
 // narrower right = the connection(s) status card (§II).
 import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";
+// The shared connection parts of §II "Multiple connections": the status card
+// of the Setup tab, the list of the Connections tab and its status badge.
+import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
+import { ConnectionStatusBadge } from "@cinatra-ai/sdk-ui/connection-status-badge";
+import { ConnectionsList } from "@cinatra-ai/sdk-ui/connections-list";
 // Shared design-system Tabs primitive (cinatra-ai/cinatra#1103) — own subpath
 // only, deliberately NOT re-exported from `/marketplace` (route-graph
 // ratchet). TabsListRow pairs the tablist with the etched section rule so the
 // composition is never hand-rolled.
-import { Tabs, TabsListRow, TabsTrigger, TabsContent } from "@cinatra-ai/sdk-ui/tabs";
+import { TabsListRow, TabsTrigger, TabsContent } from "@cinatra-ai/sdk-ui/tabs";
 // Instance/status reads come from the host-bound deps slot (the extended
 // `@cinatra-ai/host:wordpress-mcp` service) — no `@/lib/wordpress-api` import
 // (cinatra#172 Stage H3).
@@ -26,27 +39,39 @@ import {
   type SiteServerHealthRow,
   type WordPressMcpInstance,
 } from "./deps";
-import { deleteWordPressInstanceAction } from "./setup-actions";
+import { WordPressDisconnectButton } from "./wordpress-disconnect-button";
 import { WordPressNangoConnectCard } from "./wordpress-nango-connect-card";
 import { WordPressTrustedSiteCard } from "./wordpress-trusted-site-card";
 import { WordPressLeastPrivilegeCard } from "./wordpress-least-privilege-card";
 import { WordPressRemoteAssistInstallCard } from "./wordpress-remote-assist-install-card";
 import { WordPressSiteToolsCard } from "./wordpress-site-tools-card";
+import { AllConnectionsLink, WordPressSetupTabs } from "./wordpress-setup-tabs";
 // This page is a SERVER component. `deriveSiteConnectionBadge` MUST come from
 // the directive-free health module, never from the `"use client"` card: under
 // RSC every export of a client module is a client reference, so calling one
 // here throws at render and the whole Connections tab shows the error
 // boundary. Pinned by settings-page-boundary.test.ts.
 import { deriveSiteConnectionBadge } from "./wordpress-site-tools-health";
+import { siteReadProblemOf, type SiteReadProblem } from "./site-read-problem";
+
+/** One read of a site's settings: the value, or why there is none. `value` and
+ * `problem` are both `null` when the host does not expose the piece. */
+type SiteRead<T> = { value: T | null; problem: SiteReadProblem | null };
+
+/** An error of the host never takes the page down; it becomes a sentence. */
+async function readSite<T>(read: () => Promise<T | null> | undefined): Promise<SiteRead<T>> {
+  try {
+    return { value: (await read()) ?? null, problem: null };
+  } catch (error) {
+    return { value: null, problem: siteReadProblemOf(error) };
+  }
+}
 
 // Per-instance trusted-site opt-in state resolved server-side for the settings
-// card (cinatra#2019). `policy === null` ⇒ the host does not expose the surface;
-// `explain === null` ⇒ it exposes the opt-in but not the dry-run preview. Reads
-// are best-effort: any error (an older host, or the host-side org-admin gate on
-// the preview) degrades to null so the settings page never crashes.
+// card (cinatra#2019): the opt-in and its dry-run preview.
 type TrustedSiteState = {
-  policy: NativeReadInjectionPolicyView | null;
-  explain: NativeReadInjectionExplain | null;
+  policy: SiteRead<NativeReadInjectionPolicyView>;
+  explain: SiteRead<NativeReadInjectionExplain>;
 };
 
 async function loadTrustedSiteState(
@@ -55,18 +80,10 @@ async function loadTrustedSiteState(
   const deps = getWordPressDeps();
   const entries = await Promise.all(
     instances.map(async (instance): Promise<[string, TrustedSiteState]> => {
-      let policy: NativeReadInjectionPolicyView | null = null;
-      let explain: NativeReadInjectionExplain | null = null;
-      try {
-        policy = (await deps.readNativeInjectionPolicy?.(instance.id)) ?? null;
-      } catch {
-        policy = null;
-      }
-      try {
-        explain = (await deps.explainNativeReadInjection?.({ instanceId: instance.id })) ?? null;
-      } catch {
-        explain = null;
-      }
+      const policy = await readSite(() => deps.readNativeInjectionPolicy?.(instance.id));
+      const explain = await readSite(() =>
+        deps.explainNativeReadInjection?.({ instanceId: instance.id }),
+      );
       return [instance.id, { policy, explain }];
     }),
   );
@@ -104,12 +121,10 @@ async function loadSiteMetadataState(
 // (cinatra-ai/cinatra#2022 S7): the persisted tool policy (the record the
 // governed invoker enforces — since cinatra#2232 an instance without one has
 // NOTHING allowed on any surface) and the discovered-server health matrix.
-// Best-effort like `loadTrustedSiteState`: an older host (either member
-// unbound / resolving null) or a host-side refusal degrades to null and the
-// card renders that state explicitly — the settings page never crashes.
+// An older host, a refusal and a failed read each reach the card as such.
 type ToolAccessState = {
-  policy: InstanceToolPolicyView | null;
-  servers: SiteServerHealthRow[] | null;
+  policy: SiteRead<InstanceToolPolicyView>;
+  servers: SiteRead<SiteServerHealthRow[]>;
 };
 
 async function loadToolAccessState(
@@ -118,18 +133,10 @@ async function loadToolAccessState(
   const deps = getWordPressDeps();
   const entries = await Promise.all(
     instances.map(async (instance): Promise<[string, ToolAccessState]> => {
-      let policy: InstanceToolPolicyView | null = null;
-      let servers: SiteServerHealthRow[] | null = null;
-      try {
-        policy = (await deps.readInstanceToolPolicy?.({ instanceId: instance.id })) ?? null;
-      } catch {
-        policy = null;
-      }
-      try {
-        servers = (await deps.listInstanceServers?.(instance.id)) ?? null;
-      } catch {
-        servers = null;
-      }
+      const policy = await readSite(() =>
+        deps.readInstanceToolPolicy?.({ instanceId: instance.id }),
+      );
+      const servers = await readSite(() => deps.listInstanceServers?.(instance.id));
       return [instance.id, { policy, servers }];
     }),
   );
@@ -170,7 +177,7 @@ export async function WordPressSettingsPage(props: {
       divider={false}
       className="flex flex-col gap-6 pb-8"
     >
-      <Tabs defaultValue="setup" className="w-full">
+      <WordPressSetupTabs>
         <TabsListRow aria-label="WordPress MCP connector setup">
           <TabsTrigger value="setup">Setup</TabsTrigger>
           <TabsTrigger value="connections">Connections</TabsTrigger>
@@ -188,33 +195,26 @@ export async function WordPressSettingsPage(props: {
             conformanceId="connector-multi-setup"
             state="ready"
             fields={
-              <div className="flex flex-col gap-6">
-                <WordPressNangoConnectCard
-                  nangoFrontendConfig={nangoFrontendConfig}
-                  connectionServiceReady={nangoStatus.status === "connected"}
-                />
-              </div>
+              <WordPressNangoConnectCard
+                nangoFrontendConfig={nangoFrontendConfig}
+                connectionServiceReady={nangoStatus.status === "connected"}
+              />
             }
             aside={
               // Connections status card (§II "Multiple connections"): ONE
               // count badge per status in play (only "Connected" applies here
               // — a configured instance has no separately-tracked
               // "Disconnected" state), no Check.
-              <div className="soft-panel rounded-panel px-4 py-4">
-                <p className="border-b border-line pb-2.5 text-[13px] font-semibold text-foreground">
-                  Connections status
-                </p>
-                <div className="mt-3.5 flex flex-wrap gap-2">
-                  {instances.length > 0 ? (
-                    <Badge variant="success">{instances.length} Connected</Badge>
+              <ConnectionsStatusCard
+                counts={{ connected: instances.length }}
+                action={
+                  instances.length > 0 ? (
+                    <AllConnectionsLink />
                   ) : (
-                    <span className="text-xs text-muted-foreground">No connections yet.</span>
-                  )}
-                </div>
-                <p className="mt-3.5 text-xs text-muted-foreground">
-                  See the <span className="font-medium text-foreground">Connections</span> tab for the full list.
-                </p>
-              </div>
+                    <p className="text-sm text-muted-foreground">No connections yet.</p>
+                  )
+                }
+              />
             }
           />
         </TabsContent>
@@ -238,9 +238,9 @@ export async function WordPressSettingsPage(props: {
             setup how-to narrowed to the §II Narrow content width, flush-left
             beneath the tabs. */}
         <TabsContent value="help" forceMount className="mt-6 w-full max-w-xl data-[state=inactive]:hidden">
-          <section className="flex w-full flex-col gap-3">
-            <h2 className="text-base font-semibold text-foreground">Setup instructions</h2>
-            <ol className="ml-5 mt-3 list-decimal text-sm text-muted-foreground [&>li+li]:mt-2">
+          <section className="flex w-full flex-col gap-1">
+            <h2 className="text-sm font-medium text-foreground">Setup instructions</h2>
+            <ol className="list-decimal pl-5 text-sm leading-6 text-muted-foreground">
               <li>
                 Install the <code>wordpress/mcp-adapter</code> plugin on each self-hosted WordPress
                 site you want to connect.
@@ -265,7 +265,7 @@ export async function WordPressSettingsPage(props: {
             </ol>
           </section>
         </TabsContent>
-      </Tabs>
+      </WordPressSetupTabs>
     </ConnectorSetupPage>
   );
 }
@@ -285,56 +285,46 @@ function WordPressConnectionsSection({
 }) {
   return (
     // Card-less tab frame (§II "the form is never wrapped in its own card");
-    // each connection keeps its own stacked record card.
-    <section className="flex flex-col gap-4">
-      {instances.length === 0 ? (
-        <div data-corner="box" className="soft-panel rounded-xl border border-dashed border-line px-5 py-5 text-sm text-muted-foreground">
-          No WordPress instances configured yet. Add one from the Setup tab.
-        </div>
-      ) : (
-        <div className="grid gap-4">
-          {instances.map((instance) => {
-            const access = toolAccess.get(instance.id) ?? { policy: null, servers: null };
-            // cinatra-ai/cinatra#2022 S7 — the header badge derives from the
-            // site's real per-server probe health (the old static "Connected"
-            // text survives only on hosts that expose no health surface).
-            const connectionBadge = deriveSiteConnectionBadge(access.servers);
-            return (
-            <article
-              key={instance.id}
-              data-corner="box"
-              className="rounded-xl border border-line bg-surface px-5 py-5 shadow-[0_1px_3px_rgba(21,33,58,0.06)]"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[15px] font-bold text-foreground">{instance.name}</h3>
-                    <Badge variant={connectionBadge.variant}>{connectionBadge.label}</Badge>
-                  </div>
-                  <p className="mt-1 font-mono text-xs text-muted-foreground">{instance.siteUrl}</p>
-                  <p className="mt-1 text-xs uppercase tracking-[0.2em] text-muted-foreground">
-                    Username: {instance.username}
-                  </p>
-                </div>
-                <div className="flex flex-none flex-wrap gap-3">
-                  <Button asChild variant="outline">
-                    <Link href={`${instance.siteUrl}/wp-admin/`} target="_blank" rel="noreferrer">
-                      Open admin
-                    </Link>
-                  </Button>
-                  <form action={deleteWordPressInstanceAction}>
-                    <Input type="hidden" name="instanceId" value={instance.id} />
-                    <Button
-                      type="submit"
-                      formNoValidate
-                      variant="outline"
-                      className="border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15"
-                    >
-                      Disconnect
-                    </Button>
-                  </form>
-                </div>
+    // each connection is its own stacked card in the shared list.
+    <ConnectionsList
+      state={instances.length === 0 ? "empty" : "ready"}
+      emptyLabel="No WordPress instances configured yet. Add one from the Setup tab."
+      className="mt-0"
+    >
+      {instances.map((instance) => {
+        const trusted = trustedSite.get(instance.id);
+        const access = toolAccess.get(instance.id);
+        // cinatra-ai/cinatra#2022 S7 — the header badge derives from the
+        // site's real per-server probe health (the old static "Connected"
+        // text survives only on hosts that expose no health surface).
+        const connectionBadge = deriveSiteConnectionBadge(access?.servers.value ?? null);
+        return (
+          <Card key={instance.id}>
+            <CardHeader className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0">
+                <CardTitle role="heading" aria-level={3}>
+                  {instance.name}
+                </CardTitle>
+                <p className="mt-[3px] font-mono text-xs break-all text-muted-foreground">
+                  {instance.siteUrl}
+                </p>
+                <CardDescription className="mt-1">Username: {instance.username}</CardDescription>
               </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {connectionBadge.variant === "success" ? (
+                  <ConnectionStatusBadge status="connected" label={connectionBadge.label} />
+                ) : (
+                  <Badge variant={connectionBadge.variant}>{connectionBadge.label}</Badge>
+                )}
+                <Button asChild variant="outline">
+                  <Link href={`${instance.siteUrl}/wp-admin/`} target="_blank" rel="noreferrer">
+                    Open admin
+                  </Link>
+                </Button>
+                <WordPressDisconnectButton instanceId={instance.id} />
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
               <WordPressLeastPrivilegeCard
                 metadata={
                   siteMetadata.get(instance.id) ?? { status: "unknown", reason: "no_inventory" }
@@ -343,8 +333,10 @@ function WordPressConnectionsSection({
               <WordPressTrustedSiteCard
                 instanceId={instance.id}
                 instanceName={instance.name}
-                policy={trustedSite.get(instance.id)?.policy ?? null}
-                explain={trustedSite.get(instance.id)?.explain ?? null}
+                policy={trusted?.policy.value ?? null}
+                policyProblem={trusted?.policy.problem}
+                explain={trusted?.explain.value ?? null}
+                explainProblem={trusted?.explain.problem}
               />
               {/* cinatra-ai/cinatra#2022 S7 — discovered servers + health,
                   per-pipeline readiness, and the per-site tool selection (the
@@ -354,8 +346,10 @@ function WordPressConnectionsSection({
               <WordPressSiteToolsCard
                 instanceId={instance.id}
                 instanceName={instance.name}
-                policy={access.policy}
-                servers={access.servers}
+                policy={access?.policy.value ?? null}
+                policyProblem={access?.policy.problem}
+                servers={access?.servers.value ?? null}
+                serversProblem={access?.servers.problem}
               />
               {/* cinatra#2021 S6/delta — a SEPARATE card from the
                   least-privilege and trusted-site cards above (own file, own
@@ -365,11 +359,10 @@ function WordPressConnectionsSection({
                 instanceId={instance.id}
                 available={remoteAssistAvailable}
               />
-            </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
+            </CardContent>
+          </Card>
+        );
+      })}
+    </ConnectionsList>
   );
 }
