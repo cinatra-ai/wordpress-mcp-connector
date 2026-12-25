@@ -173,7 +173,12 @@ export function WordPressTrustedSiteCard({
                   {confirmLabel}
                 </Button>
               </form>
-              <Button type="button" variant="ghost" onClick={() => setCeremonyOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-foreground"
+                onClick={() => setCeremonyOpen(false)}
+              >
                 Cancel
               </Button>
             </div>

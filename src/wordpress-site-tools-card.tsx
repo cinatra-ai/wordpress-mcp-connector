@@ -224,7 +224,7 @@ export function WordPressSiteToolsCard({
 
       {/* --- Discovered servers + health -------------------------------- */}
       <div data-testid="site-tools-servers" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        <p className="text-xs font-medium text-muted-foreground">
           Discovered MCP servers
         </p>
         {servers === null ? (
@@ -275,7 +275,7 @@ export function WordPressSiteToolsCard({
 
       {/* --- Per-pipeline readiness ------------------------------------- */}
       <div data-testid="site-tools-pipelines" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        <p className="text-xs font-medium text-muted-foreground">
           Pipeline readiness
         </p>
         <ul className="mt-2 flex flex-col gap-2">
@@ -350,7 +350,7 @@ export function WordPressSiteToolsCard({
 
       {/* --- Tool selection (the write surface) ------------------------- */}
       <div data-testid="site-tools-selection" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        <p className="text-xs font-medium text-muted-foreground">
           Tool selection
         </p>
         {!policy || !staged ? (
@@ -476,7 +476,7 @@ export function WordPressSiteToolsCard({
 
             {staged.deny.length > 0 ? (
               <div className="mt-3" data-testid="site-tools-deny-list">
-                <p className="text-[11px] font-semibold text-muted-foreground">
+                <p className="text-xs font-medium text-muted-foreground">
                   Denied (always blocked, even in &quot;All site tools&quot; mode)
                 </p>
                 <ul className="mt-1 flex flex-col gap-1.5">

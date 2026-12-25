@@ -119,7 +119,6 @@ export function WordPressLeastPrivilegeCard({ metadata }: WordPressLeastPrivileg
 
   return (
     <Alert
-      variant={descriptor.tone === "danger" ? "destructive" : "default"}
       data-testid="least-privilege-card"
       data-tone={descriptor.tone}
       className="mt-3"

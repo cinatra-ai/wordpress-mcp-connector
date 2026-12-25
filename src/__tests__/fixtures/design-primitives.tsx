@@ -13,8 +13,8 @@ export function AlertDescription(props: React.ComponentProps<"div">) {
   return <div data-slot="alert-description" {...props} />;
 }
 
-export function Badge({ variant: _variant, ...props }: React.ComponentProps<"span"> & { variant?: string }) {
-  return <span data-slot="badge" {...props} />;
+export function Badge({ variant = "default", ...props }: React.ComponentProps<"span"> & { variant?: string }) {
+  return <span data-slot="badge" data-variant={variant} {...props} />;
 }
 
 export function Button({ variant: _variant, size: _size, ...props }: React.ComponentProps<"button"> & {

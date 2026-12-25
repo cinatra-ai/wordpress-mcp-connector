@@ -311,7 +311,7 @@ function WordPressConnectionsSection({
                     <Badge variant={connectionBadge.variant}>{connectionBadge.label}</Badge>
                   </div>
                   <p className="mt-1 font-mono text-xs text-muted-foreground">{instance.siteUrl}</p>
-                  <p className="mt-1 text-xs uppercase tracking-[0.2em] text-muted-foreground">
+                  <p className="mt-1 text-xs font-medium text-muted-foreground">
                     Username: {instance.username}
                   </p>
                 </div>
@@ -326,8 +326,7 @@ function WordPressConnectionsSection({
                     <Button
                       type="submit"
                       formNoValidate
-                      variant="outline"
-                      className="border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15"
+                      variant="destructive"
                     >
                       Disconnect
                     </Button>

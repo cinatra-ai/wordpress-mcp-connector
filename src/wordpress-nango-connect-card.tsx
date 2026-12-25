@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import NangoFrontend from "@nangohq/frontend";
 import type { NangoFrontendConfig } from "@cinatra-ai/sdk-ui/marketplace";
 import { toast } from "@cinatra-ai/sdk-ui/toast";
-import { Button, InputGroup, InputGroupAddon, InputGroupInput } from "@cinatra-ai/design-primitives";
+import { Badge, Button, InputGroup, InputGroupAddon, InputGroupInput } from "@cinatra-ai/design-primitives";
 import { LinkIcon } from "lucide-react";
 
 export function WordPressNangoConnectCard({
@@ -114,7 +114,7 @@ export function WordPressNangoConnectCard({
             Enter your WordPress site domain, then provide the WordPress username and application password in the connection flow.
           </p>
         </div>
-        <span className="badge rounded-full px-3 py-1 text-xs uppercase">Preferred</span>
+        <Badge variant="secondary">Preferred</Badge>
       </div>
 
       <div className="mt-5 flex flex-wrap gap-3">
