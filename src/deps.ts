@@ -49,6 +49,14 @@ export type GuardedSiteToolCallInput = {
 /** A file this connector put into a site's media library. */
 export type UploadedSiteFile = { mediaId: number; sourceUrl?: string };
 
+/**
+ * What a failed upload says about the site (cinatra#4893). `nothingUploaded` is
+ * set only when that is known: nothing was sent, or the site refused the file.
+ * Without it the answer did not arrive or could not be read, and the file may be
+ * on the site.
+ */
+export type SiteUploadFailure = Error & { nothingUploaded?: true };
+
 /** The fixed refusal of a call that needs the guarded method when the host does not have it. */
 export const SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL =
   "wordpress_site_tool_call denied: this Cinatra host does not enforce guarded site-tool calls. " +
@@ -595,7 +603,7 @@ export interface WordPressConnectorDeps {
     wordpressPostId: number;
     postType?: string;
   }) => Promise<{ deleted: boolean; previousStatus?: string }>;
-  /** WRITER — upload media (featured images). */
+  /** WRITER — upload media (featured images). It rejects with a `SiteUploadFailure`. */
   uploadMedia: (input: {
     instance: WordPressMcpInstance;
     imageBase64: string;

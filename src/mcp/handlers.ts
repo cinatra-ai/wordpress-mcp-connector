@@ -26,6 +26,7 @@ import {
   listInstancesSorted,
   SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL,
   type GuardedSiteToolCallInput,
+  type SiteUploadFailure,
   type UploadedSiteFile,
   type WordPressConnectorDeps,
 } from "../deps";
@@ -409,15 +410,52 @@ async function forwardSiteTool(input: SiteToolCallInput, tool: string): Promise<
 // the bytes (`ctx.mcp.readStoredFile`), judged by the agent run. The upload and
 // the write are one call, because a released decision covers one outward call.
 // Everything that can refuse the write without the site is checked before the
-// upload, so a refused call leaves no file behind. The write itself is the
-// write tool's own (`forwardSiteTool`).
+// upload, so a refused call leaves no file behind.
+//
+// Each of the two calls to the site ends in one of three ways, and the answer
+// says which: done; refused, when it is known that nothing was made; or not
+// known, when the answer did not arrive or could not be read. The last says what
+// may exist and that the site must be looked at first. It never calls the file
+// unused and never invites another call.
+//
+// The write goes through the host's GUARDED call with the annotations that were
+// allowed here, so an ability that changed during the file read or the upload is
+// refused by the host with nothing written.
 export const SITE_FILE_UNSUPPORTED_REFUSAL =
   "wordpress_site_tool_write_with_file denied: this Cinatra host does not hand a stored file to a tool. " +
   "Update Cinatra, or write without the file through wordpress_site_tool_write.";
 const SITE_FILE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 const SITE_FILE_MAX_BYTES = 25 * 1024 * 1024;
 
+export const SITE_FILE_GUARD_UNSUPPORTED_REFUSAL =
+  "wordpress_site_tool_write_with_file denied: this Cinatra host does not enforce guarded site-tool calls. " +
+  "Update Cinatra, or write without the file through wordpress_site_tool_write.";
+
+// The host's codes of a site call that was refused with nothing written: the
+// site's own error answer, and the refusals from before anything is sent. A code
+// that is not here (no answer, an unreadable answer, a call that is held and may
+// run later, a code of a newer host) means that the outcome is not known.
+const SITE_CALL_REFUSED_CODES: ReadonlySet<unknown> = new Set([
+  "tool_error",
+  "tool_not_found",
+  "instance_pin_mismatch",
+  "instance_id_required",
+  "connector_key_underivable",
+  "tool_policy_denied",
+  "ambiguous_tool",
+  "catalog_unavailable",
+  "catalog_entry_changed",
+  "guarded_call_required",
+  "guarded_server_id_required",
+  "confirmation_unavailable",
+  "confirmation_args_too_large",
+  "content_review_rejected",
+  "content_review_unavailable",
+]);
+
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** An error's message as a sentence that another one can follow. */
+const saidBy = (error: unknown): string => messageOf(error).trim().replace(/([^.!?])$/, "$1.");
 
 async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknown> {
   const { artifactId, representationRevisionId, fileArgument, fileTitle, ...callInput } =
@@ -435,6 +473,10 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
   }
   const instance = listInstancesSorted().find((i) => i.id === instanceId);
   if (!instance) throw new Error("WordPress instance not found.");
+  const guarded = deps.invokeSiteToolGuarded;
+  if (typeof guarded !== "function" || deps.siteToolGuardSupported?.() !== true) {
+    throw new Error(SITE_FILE_GUARD_UNSUPPORTED_REFUSAL);
+  }
   await requireWriteAuthority(instanceId, tool);
 
   const row = await onlyCatalogRow(input);
@@ -449,15 +491,28 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
   if (typeof accepted !== "object" || accepted === null || !Object.hasOwn(accepted, fileArgument)) {
     throw new Error(`${tool}: "${toolName}" has no argument "${fileArgument}".`);
   }
+  // A copy: the call below states what was allowed here, whatever happens to the
+  // row's object meanwhile.
+  const listed = guardAnnotations(row.rawAnnotations);
+  if (listed === null || typeof row.serverId !== "string" || row.serverId === "") {
+    throw new Error(`${tool}: the site's catalog row for "${toolName}" has no server id or its annotations are not plain data.`);
+  }
+  const allowedRow = { serverId: row.serverId, expectedRawAnnotations: structuredClone(listed) };
+
+  const stored = await readStoredFile({
+    artifactId,
+    representationRevisionId,
+    mimeTypes: SITE_FILE_MIME_TYPES,
+    maxBytes: SITE_FILE_MAX_BYTES,
+  }).catch((error: unknown) => {
+    throw new Error(
+      `The file of ${artifactId} was not uploaded to the site, and nothing was written: ${messageOf(error)}`,
+      { cause: error },
+    );
+  });
 
   let file: UploadedSiteFile;
   try {
-    const stored = await readStoredFile({
-      artifactId,
-      representationRevisionId,
-      mimeTypes: SITE_FILE_MIME_TYPES,
-      maxBytes: SITE_FILE_MAX_BYTES,
-    });
     file = await deps.uploadMedia({
       instance,
       imageBase64: Buffer.from(stored.bytes).toString("base64"),
@@ -466,26 +521,38 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
     });
   } catch (error) {
     throw new Error(
-      `The file of ${artifactId} was not uploaded to the site, and nothing was written: ${messageOf(error)}`,
+      (error as SiteUploadFailure | null)?.nothingUploaded === true
+        ? `The file of ${artifactId} was not uploaded to the site, and nothing was written: ${messageOf(error)}`
+        : `It is not known whether the file of ${artifactId} is on the site: ${saidBy(error)} ` +
+          `${toolName} was not called. Look in the site's media library before anything else is done; ` +
+          "another call uploads the file a second time if it is there.",
       { cause: error },
     );
   }
 
   let result: unknown;
   try {
-    result = await forwardSiteTool(
-      { ...input, args: { ...input.args, [fileArgument]: file.mediaId }, serverId: row.serverId },
-      tool,
-    );
+    result = await guarded({
+      toolName,
+      args: { ...input.args, [fileArgument]: file.mediaId },
+      instanceId,
+      ...allowedRow,
+    });
+    // An answer that is no object names nothing that was made.
+    if (typeof result !== "object" || result === null) throw new Error("The site's answer could not be read.");
   } catch (error) {
+    const onSite = `The file of ${artifactId} is on the site as media ${file.mediaId}${file.sourceUrl ? ` (${file.sourceUrl})` : ""}. `;
     throw new Error(
-      `The file of ${artifactId} is on the site as media ${file.mediaId}${file.sourceUrl ? ` (${file.sourceUrl})` : ""}. ` +
-        "It is in no post yet, and another call uploads it again; it can be deleted in the site's media library. " +
-        `The call of ${toolName} did not succeed: ${messageOf(error)}`,
+      SITE_CALL_REFUSED_CODES.has((error as { code?: unknown } | null)?.code)
+        ? `${onSite}${toolName} was refused: ${saidBy(error)} ` +
+          "The file stays in the site's media library, where it can be deleted once nothing on the site uses it; another call uploads its own file."
+        : `${onSite}It is not known whether ${toolName} was carried out: ${saidBy(error)} ` +
+          "What it writes may already exist on the site and use this file, or may still be made. " +
+          "Look at the site before anything else is done, and keep the file until then.",
       { cause: error },
     );
   }
-  return typeof result === "object" && result !== null && !Array.isArray(result)
+  return !Array.isArray(result)
     ? { ...result, uploadedFile: file }
     : { result, uploadedFile: file };
 }

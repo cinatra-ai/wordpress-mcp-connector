@@ -44,6 +44,7 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
+import type { SiteUploadFailure } from "../deps";
 import { fetchWithTimeout } from "./fetch-with-timeout";
 
 const PACKAGE_NAME = "@cinatra-ai/wordpress-mcp-connector";
@@ -1290,7 +1291,15 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     imageMimeType: string;
     title: string;
   }) {
-    const auth = await resolveWordPressBasicAuth(input.instance);
+    // cinatra#4893: what is known of a failed upload. Nothing is sent before the
+    // request below, and a 4xx answer other than 408 is the site's own refusal. Every other
+    // failure (no answer, a 408, a 5xx, an answer without an id) leaves it open whether
+    // the file is on the site, and carries no mark.
+    const nothingUploaded = (error: unknown): SiteUploadFailure =>
+      Object.assign(error instanceof Error ? error : new Error(String(error)), { nothingUploaded: true as const });
+    const auth = await resolveWordPressBasicAuth(input.instance).catch((error: unknown) => {
+      throw nothingUploaded(error);
+    });
     const filenameBase = input.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "blog-post-image";
     const filename = `${filenameBase}.${inferFileExtension(input.imageMimeType)}`;
     await writeWordPressLogFile({
@@ -1326,8 +1335,13 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         body: payload,
       },
     });
-    if (!response.ok || !payload?.id) {
-      throw new Error(payload?.message || "Unable to upload the featured image to WordPress.");
+    if (!response.ok) {
+      const failure = new Error(payload?.message || "Unable to upload the featured image to WordPress.");
+      const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
+      throw refused ? nothingUploaded(failure) : failure;
+    }
+    if (typeof payload?.id !== "number" || !Number.isInteger(payload.id) || payload.id < 1) {
+      throw new Error("WordPress answered the upload of the featured image without a media id.");
     }
 
     return {

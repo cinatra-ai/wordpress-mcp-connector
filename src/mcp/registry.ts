@@ -42,7 +42,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   "wordpress_site_tool_write_with_file": {
     description:
-      "Write to a connected WordPress site together with ONE stored picture: use it when the post carries a picture the person released, and use wordpress_site_tool_write when it carries none. The picture is uploaded to the site's media library and its id is put into the argument named by fileArgument, for example the featured image of a new post; then the ability named by toolName is called once. Name the picture by artifactId and representationRevisionId; never send its bytes. In an agent run the call waits for the person's recorded decision, and only a picture shown with that decision is taken. PNG, JPEG, WebP and GIF, at most 25 MiB. When the write fails after the upload, the answer names the file that is on the site; another call uploads it again.",
+      "Write to a connected WordPress site together with ONE stored picture: use it when the post carries a picture the person released, and use wordpress_site_tool_write when it carries none. The picture is uploaded to the site's media library and its id is put into the argument named by fileArgument, for example the featured image of a new post; then the ability named by toolName is called once. Name the picture by artifactId and representationRevisionId; never send its bytes. In an agent run the call waits for the person's recorded decision, and only a picture shown with that decision is taken. PNG, JPEG, WebP and GIF, at most 25 MiB. When the answer says that an outcome is not known, do not call again: report it, so that a person looks at the site first.",
     inputSchema: siteToolWriteWithFileSchema,
   },
   "wordpress_site_tools_list": {

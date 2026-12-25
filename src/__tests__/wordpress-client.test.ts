@@ -608,3 +608,53 @@ describe("installCatalogPluginRemote — REST-403-is-the-authority, no escalatio
     });
   });
 });
+
+// cinatra#4893: the tool that writes with a file tells the person what is on the site, so a failed upload must say
+// whether that is known.
+describe("uploadWordPressMedia - what a failure says about the site", () => {
+  const upload = (gate = buildGate()) => {
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": buildConfigStore().impl,
+      "nango-system": buildNango(),
+      "@cinatra-ai/host:instance-connection-gate": gate,
+    });
+    return createWordPressClient(ctx).uploadWordPressMedia({
+      instance: INSTANCE, imageBase64: "AAAA", imageMimeType: "image/png", title: "A lighthouse",
+    });
+  };
+  const outcome = async (gate?: ReturnType<typeof buildGate>) => {
+    const error = await upload(gate).then(() => null, (e: Error & { nothingUploaded?: true }) => e);
+    expect(error).toBeInstanceOf(Error);
+    return error?.nothingUploaded === true ? "nothing uploaded" : "not known";
+  };
+
+  it("answers the media id and the address", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 41, source_url: "https://site.example/a.png" }, { status: 201 }));
+    await expect(upload()).resolves.toEqual({ mediaId: 41, sourceUrl: "https://site.example/a.png" });
+  });
+
+  it.each([400, 401, 403, 413, 415])("knows that nothing was uploaded when the site answers %d", async (status) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: "no" }, { status }));
+    expect(await outcome()).toBe("nothing uploaded");
+  });
+
+  it("knows it when the credential is refused before anything is sent", async () => {
+    const gate = buildGate({ enforceInstanceConnectionUse: vi.fn(async () => { throw new Error("denied"); }) });
+    expect(await outcome(gate)).toBe("nothing uploaded");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void]>([
+    ["no answer came", () => fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))],
+    ["the answer timed out", () => fetchMock.mockRejectedValueOnce(new DOMException("late", "TimeoutError"))],
+    ["a proxy gave up", () => fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 504 }))],
+    ["the site failed", () => fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 500 }))],
+    ["the request timed out on the way", () => fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 408 }))],
+    ["the answer is not JSON", () => fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 201 }))],
+    ["the answer names no id", () => fetchMock.mockResolvedValueOnce(jsonResponse({ source_url: "x" }, { status: 201 }))],
+    ["the answer's id is no number", () => fetchMock.mockResolvedValueOnce(jsonResponse({ id: "41" }, { status: 201 }))],
+  ])("does not claim to know when %s", async (_name, arrange) => {
+    arrange();
+    expect(await outcome()).toBe("not known");
+  });
+});
