@@ -614,14 +614,6 @@ export interface WordPressConnectorDeps {
     mimeTypes: readonly string[];
     maxBytes: number;
   }) => Promise<{ mimeType: string; bytes: Uint8Array }>;
-  /** Whether the site's media library still holds a file this connector uploaded (cinatra#4893). */
-  mediaExists?: (input: { instanceId: string; mediaId: number }) => Promise<boolean>;
-  /** The files that are on a site but in no written post yet (cinatra#4893); the settings host port. */
-  uploadedFiles?: {
-    get: (key: string) => Promise<UploadedSiteFile | null>;
-    set: (key: string, file: UploadedSiteFile) => Promise<void>;
-    delete: (key: string) => Promise<void>;
-  };
   /** WRITER — meta-only post update; returns the raw WP post record. */
   updateDraftMeta: (input: {
     instance: WordPressMcpInstance;

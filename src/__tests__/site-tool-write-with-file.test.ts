@@ -41,13 +41,6 @@ const requireInstanceWriteAuthority = vi.fn();
 const readStoredFile = vi.fn();
 const uploadMedia = vi.fn();
 const invokeSiteTool = vi.fn();
-const mediaExists = vi.fn();
-const kept = new Map<string, unknown>();
-const uploadedFiles = {
-  get: async (key: string) => (kept.get(key) as never) ?? null,
-  set: async (key: string, value: unknown) => void kept.set(key, value),
-  delete: async (key: string) => void kept.delete(key),
-};
 
 function bind(over: Record<string, unknown> = {}) {
   _resetWordPressDepsForTests();
@@ -57,8 +50,6 @@ function bind(over: Record<string, unknown> = {}) {
     readStoredFile,
     uploadMedia,
     invokeSiteTool,
-    mediaExists,
-    uploadedFiles,
     listMcpInstances: () => [
       { id: "wp-1", siteUrl: "https://example.com", username: "u", applicationPassword: "p", name: "Site 1", createdAt: "", updatedAt: "" },
     ],
@@ -75,8 +66,6 @@ const call = (input: Record<string, unknown> = INPUT) =>
 
 beforeEach(() => {
   order.length = 0;
-  kept.clear();
-  mediaExists.mockReset().mockResolvedValue(true);
   const step = <T,>(name: string, value: T) => async () => {
     order.push(name);
     return value;
@@ -104,7 +93,6 @@ describe(TOOL, () => {
       uploadedFile: { mediaId: 41, sourceUrl: "https://example.com/a.png" },
     });
     expect(order).toEqual(["authority", "list", "read", "upload", "write"]);
-    expect(kept.size).toBe(0);
     expect(requireInstanceWriteAuthority).toHaveBeenCalledWith({ instanceId: "wp-1", primitiveName: TOOL });
     expect(readStoredFile).toHaveBeenCalledWith({
       artifactId: "pic-1",
@@ -139,40 +127,27 @@ describe(TOOL, () => {
     const error = await call().then(() => null, (e: Error) => e);
     expect(error?.message).toBe(
       "The file of pic-1 is on the site as media 41 (https://example.com/a.png). " +
+        "It is in no post yet, and another call uploads it again; it can be deleted in the site's media library. " +
         "The call of ewpa/create-post did not succeed: the site refused the post",
     );
     expect(uploadMedia).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the file that is already on the site in the next call, and forgets it after a write that succeeded", async () => {
-    invokeSiteTool.mockRejectedValueOnce(new Error("the site refused the post"));
-    await expect(call()).rejects.toThrow(/is on the site as media 41/);
-    await expect(call()).resolves.toMatchObject({ post_id: 7, uploadedFile: { mediaId: 41 } });
-    expect(uploadMedia).toHaveBeenCalledTimes(1);
-    expect(mediaExists).toHaveBeenCalledWith({ instanceId: "wp-1", mediaId: 41 });
-    // The next post is a new write with its own file.
-    await call();
-    expect(uploadMedia).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps the uploaded file per site, item and version", async () => {
+  it("takes every call's own file: nothing of an earlier call is used for another site, item or version", async () => {
+    const other = { id: "wp-2", siteUrl: "https://other.example", username: "u", applicationPassword: "p", name: "Site 2", createdAt: "", updatedAt: "" };
+    bind({ listMcpInstances: () => [{ ...other, id: "wp-1", name: "Site 1" }, other] });
     invokeSiteTool.mockRejectedValueOnce(new Error("no"));
-    await expect(call()).rejects.toThrow();
-    await call({ ...INPUT, representationRevisionId: "pic-1-rev-3" });
-    expect(uploadMedia).toHaveBeenCalledTimes(2);
-  });
-
-  it("uploads again when the file was removed from the site in between", async () => {
-    invokeSiteTool.mockRejectedValueOnce(new Error("no"));
-    await expect(call()).rejects.toThrow();
-    mediaExists.mockResolvedValue(false);
-    await call();
-    expect(uploadMedia).toHaveBeenCalledTimes(2);
-  });
-
-  it("still writes when the uploaded file cannot be remembered", async () => {
-    bind({ uploadedFiles: { ...uploadedFiles, set: async () => { throw new Error("no store"); } } });
-    await expect(call()).resolves.toMatchObject({ post_id: 7 });
+    await expect(call()).rejects.toThrow(/as media 41/);
+    let id = 41;
+    uploadMedia.mockImplementation(async () => ({ mediaId: (id += 1) }));
+    for (const over of [{}, { instanceId: "wp-2" }, { artifactId: "pic-2" }, { representationRevisionId: "pic-1-rev-3" }]) {
+      await call({ ...INPUT, ...over });
+      expect(invokeSiteTool.mock.lastCall![0]).toMatchObject({ instanceId: { ...INPUT, ...over }.instanceId, args: { featured_media: id } });
+      expect(uploadMedia.mock.lastCall![0].instance.id).toBe({ ...INPUT, ...over }.instanceId);
+      expect(readStoredFile.mock.lastCall![0]).toMatchObject({ artifactId: { ...INPUT, ...over }.artifactId,
+        representationRevisionId: { ...INPUT, ...over }.representationRevisionId });
+    }
+    expect(uploadMedia).toHaveBeenCalledTimes(5);
   });
 
   it.each([
@@ -180,6 +155,8 @@ describe(TOOL, () => {
     ["the site's policy denies the ability", () => listSiteTools.mockResolvedValue({ tools: [row({ policyStatus: "denied" })], catalogRevision: "r" }), {}, /not allowed for this site/],
     ["the ability is not in the catalog", () => listSiteTools.mockResolvedValue({ tools: [], catalogRevision: "r" }), {}, /exactly one row/],
     ["the site marks the ability as destructive", () => listSiteTools.mockResolvedValue({ tools: [row({ derivedClass: "destructive" })], catalogRevision: "r" }), {}, /destructive/],
+    ["the site's own note marks a write ability as destructive", () => listSiteTools.mockResolvedValue({ tools: [row({ rawAnnotations: { destructiveHint: true } })], catalogRevision: "r" }), {}, /destructive/],
+    ["the site's own note says so in WordPress's words", () => listSiteTools.mockResolvedValue({ tools: [row({ rawAnnotations: { destructive: true } })], catalogRevision: "r" }), {}, /destructive/],
     ["two servers offer the ability", () => listSiteTools.mockResolvedValue({ tools: [row(), row({ serverId: "srv-2" })], catalogRevision: "r" }), {}, /exactly one row/],
     ["the ability has no such argument", () => {}, { fileArgument: "picture" }, /has no argument "picture"/],
     ["the argument is already given", () => {}, { args: { featured_media: 3 } }, /already names "featured_media"/],

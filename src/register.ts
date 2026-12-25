@@ -255,16 +255,6 @@ function buildHostBoundDeps(
     get readStoredFile() {
       return storedFileReader(ctx);
     },
-    mediaExists: async ({ instanceId, mediaId }) => {
-      const instance = wordpressClient.readWordPressInstanceById(instanceId);
-      if (!instance) throw new Error("WordPress instance not found.");
-      return wordpressClient.wordPressMediaExists({ instance, mediaId });
-    },
-    uploadedFiles: {
-      get: (key) => ctx.settings.get(key),
-      set: (key, file) => ctx.settings.set(key, file),
-      delete: (key) => ctx.settings.delete(key),
-    },
     updateDraftMeta: (input) => wordpressContent().updateDraftMeta(input),
     // cinatra#409 — per-user write authorization. Binds to the connector's OWN
     // static KIND ("wordpress") — the host maps it to BOTH the package id and the

@@ -303,6 +303,14 @@ const MAX_CATALOG_PAGES = 20;
 const hint = (annotations: Record<string, unknown>, mcpKey: string, wpKey: string): unknown =>
   annotations[mcpKey] ?? annotations[wpKey];
 
+// Whether the server's own row marks the ability destructive: the host's class
+// for the row, or a destructive hint in either spelling. Asked by the read tool
+// and by the write that carries a file.
+function rowSaysDestructive(row: SiteToolRow): boolean {
+  const { destructiveHint, destructive } = row.rawAnnotations ?? {};
+  return row.derivedClass === "destructive" || Boolean(destructiveHint) || Boolean(destructive);
+}
+
 // Whether the server's own row marks the ability read-only: the host's class
 // for the row is "read" (a read-only hint and no destructive hint), and the
 // stored annotations carry no destructive hint. A known `ewpa/*` read with no
@@ -311,7 +319,7 @@ function rowSaysRead(row: SiteToolRow): boolean {
   const annotations = row.rawAnnotations ?? {};
   const destructive = hint(annotations, "destructiveHint", "destructive");
   const readOnly = hint(annotations, "readOnlyHint", "readonly");
-  if (row.derivedClass === "destructive" || destructive) return false;
+  if (rowSaysDestructive(row)) return false;
   if (row.derivedClass === "read" && readOnly) return true;
   return (
     row.name.startsWith("ewpa/") &&
@@ -434,7 +442,7 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
     throw new Error(`${tool}: the site's catalog must have exactly one row for "${toolName}"; list the catalog first.`);
   }
   if (row.policyStatus !== "allowed") throw new Error(`${tool}: "${toolName}" is not allowed for this site.`);
-  if (row.derivedClass === "destructive") {
+  if (rowSaysDestructive(row)) {
     throw new Error(`${tool}: the site marks "${toolName}" as destructive; it takes no file through this tool.`);
   }
   const accepted = (row.inputSchema as { properties?: unknown } | null | undefined)?.properties;
@@ -442,32 +450,20 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
     throw new Error(`${tool}: "${toolName}" has no argument "${fileArgument}".`);
   }
 
-  const key = `uploaded_file:${JSON.stringify([instanceId, artifactId, representationRevisionId])}`;
   let file: UploadedSiteFile;
   try {
-    // Read first, also when the file is already on the site: the host judges
-    // the reference on every call.
     const stored = await readStoredFile({
       artifactId,
       representationRevisionId,
       mimeTypes: SITE_FILE_MIME_TYPES,
       maxBytes: SITE_FILE_MAX_BYTES,
     });
-    const earlier = (await deps.uploadedFiles?.get(key).catch(() => null)) ?? null;
-    if (earlier && (await deps.mediaExists?.({ instanceId, mediaId: earlier.mediaId })) === true) {
-      file = earlier;
-    } else {
-      file = await deps.uploadMedia({
-        instance,
-        imageBase64: Buffer.from(stored.bytes).toString("base64"),
-        imageMimeType: stored.mimeType,
-        title: fileTitle ?? "",
-      });
-      // Remembered until a write used it, so that a second call after a failed
-      // write takes this file. The site has the file either way, so a store
-      // that fails does not stop the write.
-      await deps.uploadedFiles?.set(key, file).catch(() => {});
-    }
+    file = await deps.uploadMedia({
+      instance,
+      imageBase64: Buffer.from(stored.bytes).toString("base64"),
+      imageMimeType: stored.mimeType,
+      title: fileTitle ?? "",
+    });
   } catch (error) {
     throw new Error(
       `The file of ${artifactId} was not uploaded to the site, and nothing was written: ${messageOf(error)}`,
@@ -484,11 +480,11 @@ async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknow
   } catch (error) {
     throw new Error(
       `The file of ${artifactId} is on the site as media ${file.mediaId}${file.sourceUrl ? ` (${file.sourceUrl})` : ""}. ` +
+        "It is in no post yet, and another call uploads it again; it can be deleted in the site's media library. " +
         `The call of ${toolName} did not succeed: ${messageOf(error)}`,
       { cause: error },
     );
   }
-  await deps.uploadedFiles?.delete(key).catch(() => {});
   return typeof result === "object" && result !== null && !Array.isArray(result)
     ? { ...result, uploadedFile: file }
     : { result, uploadedFile: file };

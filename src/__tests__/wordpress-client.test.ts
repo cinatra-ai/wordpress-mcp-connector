@@ -263,17 +263,6 @@ describe("readWordPressPostStatus / deleteWordPressPost — page-aware routing",
     expect(url).not.toContain("%2Fpages%2F");
   });
 
-  it("wordPressMediaExists answers yes, no for a removed file, and throws when the site does not answer the question", async () => {
-    const client = buildClient();
-    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 41 }));
-    await expect(client.wordPressMediaExists({ instance: INSTANCE, mediaId: 41 })).resolves.toBe(true);
-    expect((fetchMock.mock.calls[0] as [string])[0]).toContain("rest_route=%2Fwp%2Fv2%2Fmedia%2F41");
-    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "rest_post_invalid_id" }, { status: 404 }));
-    await expect(client.wordPressMediaExists({ instance: INSTANCE, mediaId: 41 })).resolves.toBe(false);
-    fetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 503 }));
-    await expect(client.wordPressMediaExists({ instance: INSTANCE, mediaId: 41 })).rejects.toThrow(/HTTP 503 for media 41/);
-  });
-
   it("deleteWordPressPost routes postType:'page' to a DELETE on /wp/v2/pages/{id}", async () => {
     const client = buildClient();
     fetchMock.mockResolvedValueOnce(jsonResponse({ deleted: true, previous: { status: "publish" } }));
