@@ -26,7 +26,9 @@ async function click(button: HTMLButtonElement) {
   await act(async () => {
     button.focus();
     button.click();
-    // Radix gives the focus back in a timer of its own.
+  });
+  // Radix gives the focus back in a timer of its own, after the dialog is gone.
+  await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }

@@ -38,7 +38,7 @@ export function WordPressDisconnectButton({ instanceId }: { instanceId: string }
         </AlertDialogTrigger>
         <AlertDialogContent className="gap-4 p-[16px_18px_15px] data-[size=default]:max-w-[min(400px,calc(100%-2rem))] data-[size=default]:sm:max-w-[400px]">
           <AlertDialogHeader className="block text-left">
-            <AlertDialogTitle data-title="confirm" className="border-b border-border pb-[9px] text-base">
+            <AlertDialogTitle data-title="confirm" className="w-full border-b border-border pb-[9px] text-base">
               Disconnect connection?
             </AlertDialogTitle>
             <AlertDialogDescription className="mt-2.5">

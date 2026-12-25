@@ -16,7 +16,7 @@ const tagsOf = (source: string, name: string) =>
 describe("the shared components", () => {
   it.each(views)("%s has no box, no text size and no weight of its own", (file) => {
     // The one size a view sets is the drawn 16px of the dialog's title.
-    const source = read(file).replace('data-title="confirm" className="border-b border-border pb-[9px] text-base"', "");
+    const source = read(file).replace('data-title="confirm" className="w-full border-b border-border pb-[9px] text-base"', "");
     expect(source).not.toMatch(/\btext-\[|\btext-(?:base|lg|xl)\b|\bfont-(?:semibold|bold)\b/);
     expect(source).not.toMatch(/\brounded-(?:card|panel|control)\b|\bshadow-|\bsoft-panel\b|\bbg-/);
     expect(source).not.toMatch(/\buppercase\b|\btracking-|\bborder-(?:warning|destructive|dashed)\b/);
