@@ -46,6 +46,9 @@ export type GuardedSiteToolCallInput = {
   expectedClass?: "read";
 };
 
+/** A file this connector put into a site's media library. */
+export type UploadedSiteFile = { mediaId: number; sourceUrl?: string };
+
 /** The fixed refusal of a call that needs the guarded method when the host does not have it. */
 export const SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL =
   "wordpress_site_tool_call denied: this Cinatra host does not enforce guarded site-tool calls. " +
@@ -598,7 +601,27 @@ export interface WordPressConnectorDeps {
     imageBase64: string;
     imageMimeType: string;
     title: string;
-  }) => Promise<{ mediaId: number; sourceUrl?: string }>;
+  }) => Promise<UploadedSiteFile>;
+  /**
+   * The bytes of one stored file, by reference (cinatra#4893): the host's
+   * `ctx.mcp.readStoredFile` (SDK ABI 2.18.0), declared here structurally so the
+   * connector builds against an older SDK. The host judges the read by the agent
+   * run. UNBOUND on an older host: the tool that needs it refuses.
+   */
+  readStoredFile?: (request: {
+    artifactId: string;
+    representationRevisionId: string;
+    mimeTypes: readonly string[];
+    maxBytes: number;
+  }) => Promise<{ mimeType: string; bytes: Uint8Array }>;
+  /** Whether the site's media library still holds a file this connector uploaded (cinatra#4893). */
+  mediaExists?: (input: { instanceId: string; mediaId: number }) => Promise<boolean>;
+  /** The files that are on a site but in no written post yet (cinatra#4893); the settings host port. */
+  uploadedFiles?: {
+    get: (key: string) => Promise<UploadedSiteFile | null>;
+    set: (key: string, file: UploadedSiteFile) => Promise<void>;
+    delete: (key: string) => Promise<void>;
+  };
   /** WRITER — meta-only post update; returns the raw WP post record. */
   updateDraftMeta: (input: {
     instance: WordPressMcpInstance;

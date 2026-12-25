@@ -58,6 +58,23 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     expect(deleteInstance).toHaveBeenCalledWith("id-1");
   });
 
+  it("binds the host's stored-file read, and leaves it unbound on a host without it (cinatra#4893)", async () => {
+    const capabilities = { registerProvider: () => {}, resolveProviders: () => [] };
+    const readStoredFile = vi.fn(async () => ({ mimeType: "image/png", bytes: new Uint8Array(1) }));
+    register({ capabilities, mcp: { readStoredFile } } as never);
+    const request = { artifactId: "a", representationRevisionId: "r", mimeTypes: ["image/png"], maxBytes: 1 };
+    await getWordPressDeps().readStoredFile?.(request);
+    expect(readStoredFile).toHaveBeenCalledWith(request);
+
+    // An older host has the port without the member.
+    register({ capabilities, mcp: {} } as never);
+    expect(getWordPressDeps().readStoredFile).toBeUndefined();
+    // A port that was not granted throws on every access.
+    const ungranted = new Proxy({}, { get: () => { throw new Error("not granted"); } });
+    register({ capabilities, mcp: ungranted } as never);
+    expect(getWordPressDeps().readStoredFile).toBeUndefined();
+  });
+
   it("REPLACES a pre-bound deps slot (always-bind — a hot-update digest swap re-binds fresh resolvers)", () => {
     const sentinel = vi.fn(() => 42);
     registerWordPressConnector({ decodeCursor: sentinel } as never);

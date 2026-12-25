@@ -72,7 +72,8 @@
     "requestedHostPorts": [
       "nango",
       "capabilities",
-      "settings"
+      "settings",
+      "mcp"
     ],
     "dependencies": [
       {

@@ -331,6 +331,8 @@ export type WordPressClient = {
     imageMimeType: string;
     title: string;
   }): Promise<{ mediaId: number; sourceUrl?: string }>;
+  /** Whether the site's media library still holds this file (cinatra#4893). */
+  wordPressMediaExists(input: { instance: WordPressInstanceSettings; mediaId: number }): Promise<boolean>;
   listWordPressWebhookSubscriptions(
     instance: Pick<WordPressInstanceSettings, "siteUrl" | "username" | "applicationPassword">,
   ): Promise<WordPressWebhookSubscription[]>;
@@ -1336,6 +1338,22 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     };
   }
 
+  /** Whether the site's media library holds this file; a failed read throws, never answers "no". */
+  async function wordPressMediaExists(input: { instance: WordPressInstanceSettings; mediaId: number }) {
+    const auth = await resolveWordPressBasicAuth(input.instance);
+    const response = await fetchWithTimeout(
+      buildRESTEndpoint(input.instance.siteUrl, `/media/${input.mediaId}`, new URLSearchParams({ context: "edit" })),
+      {
+        method: "GET",
+        headers: { Authorization: auth.authHeader, Accept: "application/json" },
+        cache: "no-store",
+      },
+    );
+    if (response.status === 404) return false;
+    if (!response.ok) throw new Error(`The site answered HTTP ${response.status} for media ${input.mediaId}.`);
+    return true;
+  }
+
   async function syncWordPressInstanceToNango(instance: WordPressInstanceSettings) {
     if (!nango().isNangoConfigured()) {
       return;
@@ -1655,6 +1673,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     deleteWordPressPost,
     resolveWordPressBasicAuth,
     uploadWordPressMedia,
+    wordPressMediaExists,
     listWordPressWebhookSubscriptions,
     registerWordPressWebhookSubscription,
     deleteWordPressWebhookSubscription,

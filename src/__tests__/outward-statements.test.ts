@@ -27,13 +27,16 @@ describe("what each WordPress tool states about acting outward (cinatra#4515)", 
     return "outward" in config ? config.outward : UNSTATED;
   }
 
-  it("states exactly: none on the read proxy and the list tool, {} on the write tool", () => {
+  it("states exactly: none on the read proxy and the list tool, {} on the write tool, and its item on the write tool that carries a file", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
     expect(stated).toEqual({
       wordpress_site_tool_call: "none",
       wordpress_site_tool_write: {},
+      wordpress_site_tool_write_with_file: {
+        subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
+      },
       wordpress_site_tools_list: "none",
     });
   });

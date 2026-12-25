@@ -102,11 +102,14 @@ describe("passthrough step declarations and JSON text arguments (cinatra#3745)",
       expect(config.outward).toEqual({});
     });
 
-    it("declares passthroughStep only on the write tool", () => {
+    it("declares passthroughStep only on the two write tools", () => {
       const declared = [...registeredConfigs()]
         .filter(([, config]) => "passthroughStep" in config)
         .map(([name, config]) => [name, config.passthroughStep]);
-      expect(declared).toEqual([["wordpress_site_tool_write", "publishing"]]);
+      expect(declared).toEqual([
+        ["wordpress_site_tool_write", "publishing"],
+        ["wordpress_site_tool_write_with_file", "publishing"],
+      ]);
     });
 
     it("declares \"read\" on no registration", () => {

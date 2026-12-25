@@ -69,12 +69,13 @@ describe("registerWordPressPrimitives — post-deletion tool surface (cinatra-ai
     }
 
     // Exactly the generic primitives are registered; nothing else survived. The
-    // read proxy and the write tool are split (cinatra#3745): only the write
-    // tool acts outward and declares `outward: {}`; the other two state
-    // `outward: "none"` (cinatra#4515).
+    // read proxy and the write tools are split (cinatra#3745): only the two
+    // write tools act outward; the other two state `outward: "none"`
+    // (cinatra#4515).
     expect(registered.sort()).toEqual([
       "wordpress_site_tool_call",
       "wordpress_site_tool_write",
+      "wordpress_site_tool_write_with_file",
       "wordpress_site_tools_list",
     ]);
   });

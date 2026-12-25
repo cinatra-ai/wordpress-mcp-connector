@@ -4,6 +4,7 @@ import {
   createWordPressPrimitiveHandlers,
   siteToolCallSchema,
   siteToolsListSchema,
+  siteToolWriteWithFileSchema,
 } from "./handlers";
 
 // cinatra-ai/cinatra#2022 S7 (PR-θ): the 12 old per-operation `wordpress_*`
@@ -39,6 +40,11 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       "Call an ability of a connected WordPress site's own MCP catalog that writes or publishes, through the governed connector-instance invoker. Provide toolName (and args matching that tool's schema). In an agent run each call waits for the person's recorded decision. instanceId is required only when your session is not pinned to a single site; serverId only when the tool name is ambiguous across the site's enrolled MCP servers.",
     inputSchema: siteToolCallSchema,
   },
+  "wordpress_site_tool_write_with_file": {
+    description:
+      "Write to a connected WordPress site together with ONE stored picture: use it when the post carries a picture the person released, and use wordpress_site_tool_write when it carries none. The picture is uploaded to the site's media library and its id is put into the argument named by fileArgument, for example the featured image of a new post; then the ability named by toolName is called once. Name the picture by artifactId and representationRevisionId; never send its bytes. In an agent run the call waits for the person's recorded decision, and only a picture shown with that decision is taken. PNG, JPEG, WebP and GIF, at most 25 MiB. When the write fails after the upload, the answer names the file that is on the site, and the next call uses it instead of uploading it again.",
+    inputSchema: siteToolWriteWithFileSchema,
+  },
   "wordpress_site_tools_list": {
     description:
       "List the tools available on a connected WordPress site's own MCP catalog — each with its input schema, annotations, derived class, and policy status — through the governed connector-instance invoker. instanceId is required only when your session is not pinned to a single site; pass cursor to page through large catalogs.",
@@ -53,8 +59,17 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 // the list tool state the opposite (below). A declaration only adds a hold; it
 // never authorizes a call, and a host that does not read the field ignores it.
 // Spread from a constant so an SDK config type without the field accepts it.
-const OUTWARD_TOOL_NAMES = new Set(["wordpress_site_tool_write"]);
-const OUTWARD = { outward: {} };
+//
+// cinatra#4893: `wordpress_site_tool_write_with_file` acts outward too, and its
+// inputs do carry a stored item with a revision. It names those two inputs as
+// its subject, so during an agent run the host serves the call only when that
+// item and revision are among the ones the person released.
+const OUTWARD_TOOLS: Record<string, { outward: { subject?: { artifactId: string; representationRevisionId: string } } }> = {
+  wordpress_site_tool_write: { outward: {} },
+  wordpress_site_tool_write_with_file: {
+    outward: { subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" } },
+  },
+};
 
 // cinatra#4515: `wordpress_site_tool_call` and `wordpress_site_tools_list` state
 // the opposite, `outward: "none"`. The list tool reads the site's tool catalog.
@@ -85,6 +100,7 @@ const NO_OUTWARD = { outward: "none" as const };
 // field accepts it. A host that does not read the field ignores it.
 const PASSTHROUGH_STEPS: Record<string, { passthroughStep: "publishing" }> = {
   wordpress_site_tool_write: { passthroughStep: "publishing" },
+  wordpress_site_tool_write_with_file: { passthroughStep: "publishing" },
 };
 
 // cinatra#5102: a registration states how the chat shows a call of the tool as
@@ -97,6 +113,21 @@ const PASSTHROUGH_STEPS: Record<string, { passthroughStep: "publishing" }> = {
 const CHAT_STEPS: Record<string, { chatStep: { label?: string; hidden?: boolean } }> = {
   wordpress_site_tool_call: { chatStep: { label: "WordPress action performed" } },
   wordpress_site_tools_list: { chatStep: { label: "WordPress tools loaded" } },
+};
+
+// The five markings of the MCP standard, for a tool that declares them.
+// `destructiveHint: false`: the handler refuses an ability the site marks as
+// destructive.
+const ANNOTATIONS: Record<string, { annotations: NonNullable<Parameters<ExtensionMcpToolServer["registerTool"]>[1]["annotations"]> }> = {
+  wordpress_site_tool_write_with_file: {
+    annotations: {
+      title: "Write to a WordPress site with a stored picture",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
 };
 
 export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
@@ -120,10 +151,11 @@ export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
-        ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
+        ...(OUTWARD_TOOLS[name] ?? {}),
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
         ...(CHAT_STEPS[name] ?? {}),
+        ...(ANNOTATIONS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({

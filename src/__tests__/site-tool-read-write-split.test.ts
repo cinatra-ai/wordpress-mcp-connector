@@ -91,17 +91,18 @@ describe("the site tools split into a read proxy and an outward write tool (cina
     expect(config!.outward).toEqual({});
   });
 
-  it("declares outward: {} on wordpress_site_tool_write only", () => {
+  it("declares outward on the two write tools only", () => {
     const configs = registeredConfigs();
     expect([...configs.keys()].sort()).toEqual([
       "wordpress_site_tool_call",
       "wordpress_site_tool_write",
+      "wordpress_site_tool_write_with_file",
       "wordpress_site_tools_list",
     ]);
     const declared = [...configs]
       .filter(([, config]) => typeof config.outward === "object" && config.outward !== null)
       .map(([name]) => name);
-    expect(declared).toEqual(["wordpress_site_tool_write"]);
+    expect(declared).toEqual(["wordpress_site_tool_write", "wordpress_site_tool_write_with_file"]);
   });
 
   it("the read proxy forwards a known read ability after reading its catalog row, pinned to that server", async () => {

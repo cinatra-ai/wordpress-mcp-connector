@@ -26,6 +26,7 @@ import {
   listInstancesSorted,
   SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL,
   type GuardedSiteToolCallInput,
+  type UploadedSiteFile,
   type WordPressConnectorDeps,
 } from "../deps";
 
@@ -103,6 +104,22 @@ export const siteToolCallSchema = z.object({
     .min(1)
     .optional()
     .describe("Target MCP server. Required only when the tool name is ambiguous across the site's enrolled servers."),
+});
+
+// cinatra#4893: the write tool that hands one stored file to the site. The item
+// and its version are inputs of their own, because the registration names them
+// as the item the call acts on (`outward.subject` in ./registry).
+export const siteToolWriteWithFileSchema = siteToolCallSchema.extend({
+  instanceId: z.string().min(1).describe("Target connected-site instance."),
+  artifactId: z.string().min(1).describe("The stored item that holds the file, as the person released it."),
+  representationRevisionId: z.string().min(1).describe("The version of that item, as the person released it."),
+  fileArgument: z
+    .string()
+    .min(1)
+    .describe(
+      "The argument of the target tool that takes the id of a file in the site's media library, as named in its input schema. Leave it out of args; the id is put in.",
+    ),
+  fileTitle: z.string().optional().describe("The file's title in the site's media library."),
 });
 
 export const siteToolsListSchema = z.object({
@@ -320,6 +337,12 @@ function rowSaysRead(row: SiteToolRow): boolean {
 async function readRow(input: SiteToolCallInput): Promise<SiteToolRow | null> {
   if (KNOWN_WRITE_ABILITIES.has(input.toolName)) return null;
   if (!KNOWN_READ_ABILITIES.has(input.toolName)) return null;
+  const row = await onlyCatalogRow(input);
+  return row !== null && rowSaysRead(row) ? row : null;
+}
+
+// The one catalog row of the ability, or null (see `readRow` for the rules).
+async function onlyCatalogRow(input: SiteToolCallInput): Promise<SiteToolRow | null> {
   const list = getWordPressDeps().listSiteTools;
   if (typeof list !== "function") return null;
   const rows: SiteToolRow[] = [];
@@ -336,7 +359,7 @@ async function readRow(input: SiteToolCallInput): Promise<SiteToolRow | null> {
       if (rows.length !== 1) return null;
       const [only] = rows as [SiteToolRow];
       if (input.serverId !== undefined && only.serverId !== input.serverId) return null;
-      return rowSaysRead(only) ? only : null;
+      return only;
     }
   }
   return null;
@@ -370,6 +393,105 @@ async function forwardSiteTool(input: SiteToolCallInput, tool: string): Promise<
     ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
     ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
   });
+}
+
+// cinatra#4893: the write tool that carries one stored file.
+//
+// The model sends a reference to a stored item; the host gives this connector
+// the bytes (`ctx.mcp.readStoredFile`), judged by the agent run. The upload and
+// the write are one call, because a released decision covers one outward call.
+// Everything that can refuse the write without the site is checked before the
+// upload, so a refused call leaves no file behind. The write itself is the
+// write tool's own (`forwardSiteTool`).
+export const SITE_FILE_UNSUPPORTED_REFUSAL =
+  "wordpress_site_tool_write_with_file denied: this Cinatra host does not hand a stored file to a tool. " +
+  "Update Cinatra, or write without the file through wordpress_site_tool_write.";
+const SITE_FILE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+const SITE_FILE_MAX_BYTES = 25 * 1024 * 1024;
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+async function writeSiteToolWithFile(raw: unknown, tool: string): Promise<unknown> {
+  const { artifactId, representationRevisionId, fileArgument, fileTitle, ...callInput } =
+    siteToolWriteWithFileSchema.parse(raw);
+  const input = { ...parseSiteToolCallInput(callInput), instanceId: callInput.instanceId };
+  const { instanceId, toolName } = input;
+  const deps = getWordPressDeps();
+  const readStoredFile = deps.readStoredFile;
+  if (typeof readStoredFile !== "function") throw new Error(SITE_FILE_UNSUPPORTED_REFUSAL);
+  if (CONTENT_REVIEW_TARGET_ABILITIES.has(toolName)) {
+    throw new Error(`${tool}: "${toolName}" cannot take a file; call wordpress_site_tool_write for it.`);
+  }
+  if (Object.hasOwn(input.args, fileArgument)) {
+    throw new Error(`${tool}: args already names "${fileArgument}"; leave it out, the file's id is put in.`);
+  }
+  const instance = listInstancesSorted().find((i) => i.id === instanceId);
+  if (!instance) throw new Error("WordPress instance not found.");
+  await requireWriteAuthority(instanceId, tool);
+
+  const row = await onlyCatalogRow(input);
+  if (row === null) {
+    throw new Error(`${tool}: the site's catalog must have exactly one row for "${toolName}"; list the catalog first.`);
+  }
+  if (row.policyStatus !== "allowed") throw new Error(`${tool}: "${toolName}" is not allowed for this site.`);
+  if (row.derivedClass === "destructive") {
+    throw new Error(`${tool}: the site marks "${toolName}" as destructive; it takes no file through this tool.`);
+  }
+  const accepted = (row.inputSchema as { properties?: unknown } | null | undefined)?.properties;
+  if (typeof accepted !== "object" || accepted === null || !Object.hasOwn(accepted, fileArgument)) {
+    throw new Error(`${tool}: "${toolName}" has no argument "${fileArgument}".`);
+  }
+
+  const key = `uploaded_file:${JSON.stringify([instanceId, artifactId, representationRevisionId])}`;
+  let file: UploadedSiteFile;
+  try {
+    // Read first, also when the file is already on the site: the host judges
+    // the reference on every call.
+    const stored = await readStoredFile({
+      artifactId,
+      representationRevisionId,
+      mimeTypes: SITE_FILE_MIME_TYPES,
+      maxBytes: SITE_FILE_MAX_BYTES,
+    });
+    const earlier = (await deps.uploadedFiles?.get(key).catch(() => null)) ?? null;
+    if (earlier && (await deps.mediaExists?.({ instanceId, mediaId: earlier.mediaId })) === true) {
+      file = earlier;
+    } else {
+      file = await deps.uploadMedia({
+        instance,
+        imageBase64: Buffer.from(stored.bytes).toString("base64"),
+        imageMimeType: stored.mimeType,
+        title: fileTitle ?? "",
+      });
+      // Remembered until a write used it, so that a second call after a failed
+      // write takes this file. The site has the file either way, so a store
+      // that fails does not stop the write.
+      await deps.uploadedFiles?.set(key, file).catch(() => {});
+    }
+  } catch (error) {
+    throw new Error(
+      `The file of ${artifactId} was not uploaded to the site, and nothing was written: ${messageOf(error)}`,
+      { cause: error },
+    );
+  }
+
+  let result: unknown;
+  try {
+    result = await forwardSiteTool(
+      { ...input, args: { ...input.args, [fileArgument]: file.mediaId }, serverId: row.serverId },
+      tool,
+    );
+  } catch (error) {
+    throw new Error(
+      `The file of ${artifactId} is on the site as media ${file.mediaId}${file.sourceUrl ? ` (${file.sourceUrl})` : ""}. ` +
+        `The call of ${toolName} did not succeed: ${messageOf(error)}`,
+      { cause: error },
+    );
+  }
+  await deps.uploadedFiles?.delete(key).catch(() => {});
+  return typeof result === "object" && result !== null && !Array.isArray(result)
+    ? { ...result, uploadedFile: file }
+    : { result, uploadedFile: file };
 }
 
 // cinatra#3745: the fixed refusal when the host reports that the listed row
@@ -511,6 +633,11 @@ export function createWordPressPrimitiveHandlers() {
     // cinatra#3745: every write and publish of a site ability; declared outward.
     "wordpress_site_tool_write": async (request: ExtensionPrimitiveRequest<unknown>) =>
       forwardSiteTool(parseSiteToolCallInput(request.input), "wordpress_site_tool_write"),
+
+    // cinatra#4893: the same write, with one stored file; declared outward with
+    // the item it acts on.
+    "wordpress_site_tool_write_with_file": async (request: ExtensionPrimitiveRequest<unknown>) =>
+      writeSiteToolWithFile(request.input, "wordpress_site_tool_write_with_file"),
 
     "wordpress_site_tools_list": async (request: ExtensionPrimitiveRequest<unknown>) => {
       const input = siteToolsListSchema.parse(request.input);

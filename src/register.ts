@@ -159,6 +159,16 @@ function hostService<T>(ctx: ExtensionHostContext, capability: string): T {
   return provider.impl as T;
 }
 
+/** The host's stored-file read, or undefined on a host without it or without the granted `mcp` port. */
+function storedFileReader(ctx: ExtensionHostContext): WordPressConnectorDeps["readStoredFile"] {
+  try {
+    const read = (ctx.mcp as { readStoredFile?: WordPressConnectorDeps["readStoredFile"] }).readStoredFile;
+    return typeof read === "function" ? read : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Build the host-bound deps from the per-concern host services. Every member
  * resolves LAZILY at call time — constructing this object does no I/O and no
  * resolution (probe-safe). */
@@ -240,6 +250,21 @@ function buildHostBoundDeps(
     listPublishedPages: (instance, options) => wordpressContent().listPublishedPages(instance, options),
     deletePost: (input) => wordpressContent().deletePost(input),
     uploadMedia: (input) => wordpressContent().uploadMedia(input),
+    // cinatra#4893: read at call time, so a host without the member leaves it
+    // unbound and the tool that needs it refuses.
+    get readStoredFile() {
+      return storedFileReader(ctx);
+    },
+    mediaExists: async ({ instanceId, mediaId }) => {
+      const instance = wordpressClient.readWordPressInstanceById(instanceId);
+      if (!instance) throw new Error("WordPress instance not found.");
+      return wordpressClient.wordPressMediaExists({ instance, mediaId });
+    },
+    uploadedFiles: {
+      get: (key) => ctx.settings.get(key),
+      set: (key, file) => ctx.settings.set(key, file),
+      delete: (key) => ctx.settings.delete(key),
+    },
     updateDraftMeta: (input) => wordpressContent().updateDraftMeta(input),
     // cinatra#409 — per-user write authorization. Binds to the connector's OWN
     // static KIND ("wordpress") — the host maps it to BOTH the package id and the
