@@ -237,6 +237,63 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     expect(buildNativeReadInjection).toHaveBeenCalledWith({ instanceId: "wp-1", surface: "chat" });
   });
 
+  it("calls each per-instance member with the argument that the host takes", async () => {
+    // Doubles that accept any argument hid a call with the wrong one: these
+    // refuse it, as the host does. The host takes `{ instanceId }` in each
+    // member of the trusted-site and the tool policy surface, and the bare id
+    // in the two older reads.
+    const byObject = <T,>(result: T) =>
+      vi.fn(async (input: unknown) => {
+        const id = (input as { instanceId?: unknown } | null)?.instanceId;
+        if (typeof id !== "string" || !id.trim()) throw new Error("refused: invalid_input");
+        return result;
+      });
+    const byId = <T,>(result: T) =>
+      vi.fn(async (id: unknown) => {
+        if (typeof id !== "string" || !id.trim()) throw new Error("refused: invalid_input");
+        return result;
+      });
+    const off = { mode: "off" };
+    const explained = { mode: "off", consentStale: false, verifiedNames: [], ejected: [] };
+    const toolPolicy = { instanceId: "wp-1", mode: "restricted", allow: [], deny: [] };
+    const metadata = { status: "unknown", reason: "unparseable" };
+    const host = {
+      readNativeInjectionPolicy: byObject(off),
+      setNativeInjectionMode: byObject(off),
+      explainNativeReadInjection: byObject(explained),
+      buildNativeReadInjection: byObject(null),
+      readInstanceToolPolicy: byObject(toolPolicy),
+      setInstanceToolPolicy: byObject(toolPolicy),
+      listInstanceServers: byId([]),
+      resolveConnectedSiteMetadata: byId(metadata),
+    };
+    activateWithServices({ "@cinatra-ai/host:wordpress-mcp": host });
+    const deps = getWordPressDeps();
+
+    await expect(deps.readNativeInjectionPolicy?.("wp-1")).resolves.toEqual(off);
+    expect(host.readNativeInjectionPolicy).toHaveBeenCalledWith({ instanceId: "wp-1" });
+
+    await deps.setNativeInjectionMode?.({ instanceId: "wp-1", mode: "trusted_site" });
+    expect(host.setNativeInjectionMode).toHaveBeenCalledWith({ instanceId: "wp-1", mode: "trusted_site" });
+
+    await expect(deps.explainNativeReadInjection?.({ instanceId: "wp-1" })).resolves.toEqual(explained);
+    await expect(deps.buildNativeReadInjection?.({ instanceId: "wp-1", surface: "chat" })).resolves.toBeNull();
+    expect(host.buildNativeReadInjection).toHaveBeenCalledWith({ instanceId: "wp-1", surface: "chat" });
+
+    await expect(deps.readInstanceToolPolicy?.({ instanceId: "wp-1" })).resolves.toEqual(toolPolicy);
+    await expect(
+      deps.setInstanceToolPolicy?.({ instanceId: "wp-1", mode: "restricted", allow: [], deny: [] }),
+    ).resolves.toEqual(toolPolicy);
+
+    await expect(deps.listInstanceServers?.("wp-1")).resolves.toEqual([]);
+    await expect(deps.resolveConnectedSiteMetadata?.("wp-1")).resolves.toEqual(metadata);
+  });
+
+  it("reads no trusted-site policy from a host that does not publish the member", async () => {
+    activateWithServices({ "@cinatra-ai/host:wordpress-mcp": {} });
+    await expect(getWordPressDeps().readNativeInjectionPolicy?.("wp-1")).resolves.toBeNull();
+  });
+
   it("resolveConnectedSiteMetadata degrades to the tri-state's OWN unknown/no_inventory shape on a host that predates the member — NEVER null, NEVER a throw (cinatra#2021 S6 skew, D6/D8 silence-as-safety)", async () => {
     // This is the exact skew boundary the least-privilege warning card's
     // "never renders nothing" guarantee depends on: an older Cinatra that
