@@ -152,7 +152,8 @@ export function WordPressTrustedSiteCard({
       {ceremonyOpen && needsAck ? (
         <div
           data-testid="trusted-site-disclosure"
-          className="mt-3 rounded-card border border-warning/30 bg-warning/5 px-4 py-3"
+          data-corner="box"
+          className="mt-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3"
         >
           <p className="text-[13px] font-semibold text-foreground">
             Before you enable — read this (disclosure {TRUSTED_SITE_DISCLOSURE_V1.version})
