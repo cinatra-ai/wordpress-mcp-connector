@@ -29,11 +29,28 @@
 // server-enrollment surface → the health matrix says so. Neither state hides
 // the card (silence-is-not-safety, the least-privilege card's posture).
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useId, useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
 
-import { Badge, Button, Input } from "@cinatra-ai/design-primitives";
+import { TriangleAlert } from "lucide-react";
+import {
+  Alert,
+  AlertDescription,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  Input,
+} from "@cinatra-ai/design-primitives";
 import { setWordPressInstanceToolPolicyAction } from "./setup-actions";
+import { SITE_READ_PROBLEM_TEXT, type SiteReadProblem } from "./site-read-problem";
 import type {
   InstanceToolPolicyMode,
   InstanceToolPolicyView,
@@ -161,16 +178,36 @@ export type WordPressSiteToolsCardProps = {
   instanceName: string;
   /** `null` ⇒ the host does not expose the tool-policy settings seam. */
   policy: InstanceToolPolicyView | null;
+  /** Why `policy` is `null`, when the host exposes the seam all the same. */
+  policyProblem?: SiteReadProblem | null;
   /** `null` ⇒ the host does not expose the server-enrollment surface. */
   servers: SiteServerHealthRow[] | null;
+  /** Why `servers` is `null`, when the host exposes the surface all the same. */
+  serversProblem?: SiteReadProblem | null;
 };
+
+/** Why there is no server list. The host gives a refusal of this one read no
+ * reason, so it looks like a failed read. The policy read of the same site
+ * tells when the reader is not an admin; else the cause stays open, and no
+ * advice is given. */
+function serversSentence(
+  problem: SiteReadProblem | null | undefined,
+  policyProblem: SiteReadProblem | null | undefined,
+): string {
+  if (!problem) return "Server health is not available on this Cinatra version.";
+  if (policyProblem === "refused") return SITE_READ_PROBLEM_TEXT.refused;
+  return "This could not be loaded.";
+}
 
 export function WordPressSiteToolsCard({
   instanceId,
   instanceName,
   policy,
+  policyProblem,
   servers,
+  serversProblem,
 }: WordPressSiteToolsCardProps) {
+  const fieldId = useId();
   const [result, formAction] = useActionState<SetInstanceToolPolicyOutcome | null, FormData>(
     async (_prev, formData) => setWordPressInstanceToolPolicyAction(formData),
     null,
@@ -203,214 +240,292 @@ export function WordPressSiteToolsCard({
         : { variant: "secondary", label: `${policy.allow.length} allowed` };
 
   return (
-    <div
-      data-testid="site-tools-card"
-      className="mt-4 rounded-panel border border-line bg-surface px-4 py-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[13px] font-semibold text-foreground">Site tools &amp; access</p>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+    <Card size="sm" data-testid="site-tools-card">
+      <CardHeader className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <CardTitle role="heading" aria-level={4}>
+            Site tools &amp; access
+          </CardTitle>
+          <CardDescription className="mt-1">
             Which of {instanceName}&apos;s own tools Cinatra may call, and whether the site&apos;s
             MCP servers are reachable. New and existing connections start with nothing allowed
             until you enable tools here.
-          </p>
+          </CardDescription>
         </div>
         <div className="flex flex-none items-center gap-2">
           <Badge variant={summary.variant}>{summary.label}</Badge>
         </div>
-      </div>
+      </CardHeader>
 
-      {/* --- Discovered servers + health -------------------------------- */}
-      <div data-testid="site-tools-servers" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-          Discovered MCP servers
-        </p>
-        {servers === null ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            Server health is not available on this Cinatra version.
+      <CardContent className="flex flex-col gap-4">
+        {/* --- Discovered servers + health -------------------------------- */}
+        <div data-testid="site-tools-servers">
+          <p className="text-xs font-medium text-muted-foreground">
+            Discovered MCP servers
           </p>
-        ) : servers.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No MCP servers discovered on this site yet.
-          </p>
-        ) : (
-          <ul className="mt-2 flex flex-col gap-2">
-            {servers.map((row) => (
-              <li
-                key={row.serverId}
-                data-testid="site-tools-server-row"
-                data-corner="box"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate font-mono text-xs text-foreground">
-                    {row.label ?? row.serverId}
-                  </span>
-                  <span className="block text-[11px] text-muted-foreground">
-                    {row.source}
-                    {row.serverVersion ? ` · v${row.serverVersion}` : ""}
-                    {row.status !== "enrolled" ? ` · ${row.status.replace("_", " ")}` : ""}
-                  </span>
-                </span>
-                <Badge
-                  variant={
-                    row.status !== "enrolled"
-                      ? "secondary"
-                      : row.lastStatus === "registered"
-                        ? "success"
-                        : row.lastStatus === null
-                          ? "secondary"
-                          : "warning"
-                  }
+          {servers === null ? (
+            <p className="mt-2 text-sm text-muted-foreground">
+              {serversSentence(serversProblem, policyProblem)}
+            </p>
+          ) : servers.length === 0 ? (
+            <p className="mt-2 text-sm text-muted-foreground">
+              No MCP servers discovered on this site yet.
+            </p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-2">
+              {servers.map((row) => (
+                <li
+                  key={row.serverId}
+                  data-testid="site-tools-server-row"
+                  data-corner="box"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2"
                 >
-                  {row.status === "retired" ? "Retired" : healthLabel(row.lastStatus)}
-                </Badge>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-sm text-foreground">
+                      {row.label ?? row.serverId}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {row.source}
+                      {row.serverVersion ? ` · v${row.serverVersion}` : ""}
+                      {row.status !== "enrolled" ? ` · ${row.status.replace("_", " ")}` : ""}
+                    </span>
+                  </span>
+                  <Badge
+                    variant={
+                      row.status !== "enrolled"
+                        ? "secondary"
+                        : row.lastStatus === "registered"
+                          ? "success"
+                          : row.lastStatus === null
+                            ? "secondary"
+                            : "warning"
+                    }
+                  >
+                    {row.status === "retired" ? "Retired" : healthLabel(row.lastStatus)}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
-      {/* --- Per-pipeline readiness ------------------------------------- */}
-      <div data-testid="site-tools-pipelines" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-          Pipeline readiness
-        </p>
-        <ul className="mt-2 flex flex-col gap-2">
-          {PIPELINE_REQUIREMENTS.map((pipeline) => {
-            const readiness = evaluatePipelineReadiness(policy, servers, pipeline.refs);
-            return (
-              <li
-                key={pipeline.key}
-                data-testid={`site-tools-pipeline-${pipeline.key}`}
-                data-corner="box"
-                className="rounded-xl border border-line px-3 py-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">{pipeline.label}</span>
-                  {readiness.state === "ready" ? (
-                    <Badge variant="success">Ready</Badge>
-                  ) : readiness.state === "policy_blocked" ? (
-                    <Badge variant="warning">
-                      Blocked — {readiness.missing.length}{" "}
-                      {readiness.missing.length === 1 ? "tool" : "tools"} not allowed
-                    </Badge>
-                  ) : readiness.state === "server_unhealthy" ? (
-                    <Badge variant="warning">{healthLabel(readiness.health)}</Badge>
-                  ) : (
-                    <Badge variant="secondary">Unknown</Badge>
-                  )}
-                </div>
-                <p className="mt-1 text-[11px] text-muted-foreground">{pipeline.description}</p>
-                {readiness.state === "policy_blocked" && policy ? (
-                  // One-click fix: the FULL persisted record plus the missing
-                  // refs appended to `allow` — a whole-record replace, so a
-                  // concurrent edit is never half-applied. DISABLED while the
-                  // selection editor below holds unsaved staged changes: this
-                  // form submits the PERSISTED record, and its save round-trip
-                  // resets the staged editor — firing it mid-edit would
-                  // silently discard those staged edits (the editor's own
-                  // disabled-until-valid Add/Save idiom, applied here too).
-                  <form action={formAction} className="mt-2">
-                    <Input type="hidden" name="instanceId" value={instanceId} />
-                    <Input
-                      type="hidden"
-                      name="policy"
-                      value={policyJson({
-                        mode: policy.mode,
-                        allow: [
-                          ...policy.allow,
-                          ...readiness.missing.filter(
-                            (m) => !policy.allow.some((a) => refEquals(a, m)),
-                          ),
-                        ],
-                        deny: policy.deny.filter(
-                          (d) => !readiness.missing.some((m) => refEquals(m, d)),
-                        ),
-                      })}
-                    />
-                    <SubmitButton label="Allow required tools" disabled={dirty} />
-                    {dirty ? (
-                      <p
-                        data-testid="site-tools-quick-fix-dirty"
-                        className="mt-1 text-[11px] text-muted-foreground"
-                      >
-                        Save or discard your unsaved tool-selection changes below first.
-                      </p>
-                    ) : null}
-                  </form>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-
-      {/* --- Tool selection (the write surface) ------------------------- */}
-      <div data-testid="site-tools-selection" className="mt-4">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-          Tool selection
-        </p>
-        {!policy || !staged ? (
-          <p data-testid="site-tools-selection-unavailable" className="mt-2 text-xs text-muted-foreground">
-            Not available on this Cinatra version. Tool access for this site cannot be changed
-            here until Cinatra is updated.
+        {/* --- Per-pipeline readiness ------------------------------------- */}
+        <div data-testid="site-tools-pipelines">
+          <p className="text-xs font-medium text-muted-foreground">
+            Pipeline readiness
           </p>
-        ) : (
-          <>
-            {/* A toggle-button GROUP (role="group" + aria-pressed), not a
-                radiogroup: aria-pressed children are the button-toggle
-                contract, while role="radiogroup" would promise role="radio" +
-                aria-checked + roving-tabindex/arrow-key semantics these two
-                buttons deliberately don't implement. One consistent contract,
-                not a mixed one. */}
-            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Tool access mode">
-              <Button
-                type="button"
-                variant={staged.mode === "restricted" ? "default" : "outline"}
-                aria-pressed={staged.mode === "restricted"}
-                onClick={() => setStaged({ ...staged, mode: "restricted" })}
-              >
-                Only selected tools
-              </Button>
-              <Button
-                type="button"
-                variant={staged.mode === "open" ? "default" : "outline"}
-                aria-pressed={staged.mode === "open"}
-                onClick={() => setStaged({ ...staged, mode: "open" })}
-              >
-                All site tools
-              </Button>
-            </div>
-            {staged.mode === "open" ? (
-              <p
-                data-testid="site-tools-open-warning"
-                data-corner="box"
-                className="mt-2 rounded-xl border border-warning/30 bg-warning/5 px-3 py-2 text-xs leading-5 text-muted-foreground"
-              >
-                All tools the site advertises — including destructive ones — become callable
-                (minus the deny list). Prefer selecting only what your pipelines need.
-              </p>
-            ) : null}
+          <ul className="mt-2 flex flex-col gap-2">
+            {PIPELINE_REQUIREMENTS.map((pipeline) => {
+              const readiness = evaluatePipelineReadiness(policy, servers, pipeline.refs);
+              return (
+                <li
+                  key={pipeline.key}
+                  data-testid={`site-tools-pipeline-${pipeline.key}`}
+                  data-corner="box"
+                  className="rounded-xl border border-line px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">{pipeline.label}</span>
+                    {readiness.state === "ready" ? (
+                      <Badge variant="success">Ready</Badge>
+                    ) : readiness.state === "policy_blocked" ? (
+                      <Badge variant="warning">
+                        Blocked — {readiness.missing.length}{" "}
+                        {readiness.missing.length === 1 ? "tool" : "tools"} not allowed
+                      </Badge>
+                    ) : readiness.state === "server_unhealthy" ? (
+                      <Badge variant="warning">{healthLabel(readiness.health)}</Badge>
+                    ) : (
+                      <Badge variant="secondary">Unknown</Badge>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">{pipeline.description}</p>
+                  {readiness.state === "policy_blocked" && policy ? (
+                    // One-click fix: the FULL persisted record plus the missing
+                    // refs appended to `allow` — a whole-record replace, so a
+                    // concurrent edit is never half-applied. DISABLED while the
+                    // selection editor below holds unsaved staged changes: this
+                    // form submits the PERSISTED record, and its save round-trip
+                    // resets the staged editor — firing it mid-edit would
+                    // silently discard those staged edits (the editor's own
+                    // disabled-until-valid Add/Save idiom, applied here too).
+                    <form action={formAction} className="mt-2">
+                      <Input type="hidden" name="instanceId" value={instanceId} />
+                      <Input
+                        type="hidden"
+                        name="policy"
+                        value={policyJson({
+                          mode: policy.mode,
+                          allow: [
+                            ...policy.allow,
+                            ...readiness.missing.filter(
+                              (m) => !policy.allow.some((a) => refEquals(a, m)),
+                            ),
+                          ],
+                          deny: policy.deny.filter(
+                            (d) => !readiness.missing.some((m) => refEquals(m, d)),
+                          ),
+                        })}
+                      />
+                      <SubmitButton label="Allow required tools" disabled={dirty} />
+                      {dirty ? (
+                        <p
+                          data-testid="site-tools-quick-fix-dirty"
+                          className="mt-1 text-sm text-muted-foreground"
+                        >
+                          Save or discard your unsaved tool-selection changes below first.
+                        </p>
+                      ) : null}
+                    </form>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
 
-            {staged.mode === "restricted" ? (
-              <div className="mt-3">
-                {staged.allow.length === 0 ? (
-                  <p data-testid="site-tools-empty-allow" className="text-xs text-muted-foreground">
-                    No tools allowed yet — Cinatra cannot call anything on this site until you
-                    add tools here or use a pipeline&apos;s &quot;Allow required tools&quot; above.
+        {/* --- Tool selection (the write surface) ------------------------- */}
+        <div data-testid="site-tools-selection">
+          <p className="text-xs font-medium text-muted-foreground">
+            Tool selection
+          </p>
+          {!policy || !staged ? (
+            <p data-testid="site-tools-selection-unavailable" className="mt-2 text-sm text-muted-foreground">
+              {policyProblem
+                ? SITE_READ_PROBLEM_TEXT[policyProblem]
+                : "Not available on this Cinatra version. Tool access for this site cannot be changed here until Cinatra is updated."}
+            </p>
+          ) : (
+            <>
+              {/* A toggle-button GROUP (role="group" + aria-pressed), not a
+                  radiogroup: aria-pressed children are the button-toggle
+                  contract, while role="radiogroup" would promise role="radio" +
+                  aria-checked + roving-tabindex/arrow-key semantics these two
+                  buttons deliberately don't implement. One consistent contract,
+                  not a mixed one. */}
+              <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Tool access mode">
+                <Button
+                  type="button"
+                  variant={staged.mode === "restricted" ? "default" : "outline"}
+                  aria-pressed={staged.mode === "restricted"}
+                  onClick={() => setStaged({ ...staged, mode: "restricted" })}
+                >
+                  Only selected tools
+                </Button>
+                <Button
+                  type="button"
+                  variant={staged.mode === "open" ? "default" : "outline"}
+                  aria-pressed={staged.mode === "open"}
+                  onClick={() => setStaged({ ...staged, mode: "open" })}
+                >
+                  All site tools
+                </Button>
+              </div>
+              {staged.mode === "open" ? (
+                <Alert data-testid="site-tools-open-warning" className="mt-2">
+                  <TriangleAlert aria-hidden="true" />
+                  <AlertDescription>
+                    All tools the site advertises — including destructive ones — become callable
+                    (minus the deny list). Prefer selecting only what your pipelines need.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {staged.mode === "restricted" ? (
+                <div className="mt-3">
+                  {staged.allow.length === 0 ? (
+                    <p data-testid="site-tools-empty-allow" className="text-sm text-muted-foreground">
+                      No tools allowed yet — Cinatra cannot call anything on this site until you
+                      add tools here or use a pipeline&apos;s &quot;Allow required tools&quot; above.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-1.5">
+                      {staged.allow.map((ref) => (
+                        <li
+                          key={`${ref.serverId} ${ref.name}`}
+                          data-testid="site-tools-allow-entry"
+                          data-corner="box"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-1.5"
+                        >
+                          <span className="truncate font-mono text-sm text-foreground">
+                            {ref.name}
+                            {ref.serverId !== DEFAULT_CATALOG_SERVER_ID ? (
+                              <span className="text-muted-foreground"> · {ref.serverId}</span>
+                            ) : null}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() =>
+                              setStaged({
+                                ...staged,
+                                allow: staged.allow.filter((r) => !refEquals(r, ref)),
+                              })
+                            }
+                          >
+                            Remove
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="mt-3 flex flex-col gap-1.5">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <Field className="w-56 max-w-full gap-1.5">
+                        <FieldLabel htmlFor={`${fieldId}-name`}>Tool name</FieldLabel>
+                        <Input
+                          id={`${fieldId}-name`}
+                          value={addName}
+                          onChange={(e) => setAddName(e.target.value)}
+                          placeholder="ewpa/get-post"
+                        />
+                      </Field>
+                      <Field className="w-48 max-w-full gap-1.5">
+                        <FieldLabel htmlFor={`${fieldId}-server`}>Server</FieldLabel>
+                        <Input
+                          id={`${fieldId}-server`}
+                          value={addServerId}
+                          onChange={(e) => setAddServerId(e.target.value)}
+                        />
+                      </Field>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!addName.trim() || !addServerId.trim()}
+                        onClick={() => {
+                          const ref = { serverId: addServerId.trim(), name: addName.trim() };
+                          if (!staged.allow.some((r) => refEquals(r, ref))) {
+                            setStaged({ ...staged, allow: [...staged.allow, ref] });
+                          }
+                          setAddName("");
+                        }}
+                      >
+                        Add
+                      </Button>
+                    </div>
+                    <FieldDescription>
+                      Tool names come from the site&apos;s own catalog (ask the assistant to list a
+                      site&apos;s tools, or see the pipelines above for the ones Cinatra&apos;s own
+                      features use). The default server is {DEFAULT_CATALOG_SERVER_ID}.
+                    </FieldDescription>
+                  </div>
+                </div>
+              ) : null}
+
+              {staged.deny.length > 0 ? (
+                <div className="mt-3" data-testid="site-tools-deny-list">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Denied (always blocked, even in &quot;All site tools&quot; mode)
                   </p>
-                ) : (
-                  <ul className="flex flex-col gap-1.5">
-                    {staged.allow.map((ref) => (
+                  <ul className="mt-2 flex flex-col gap-1.5">
+                    {staged.deny.map((ref) => (
                       <li
                         key={`${ref.serverId} ${ref.name}`}
-                        data-testid="site-tools-allow-entry"
                         data-corner="box"
                         className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-1.5"
                       >
-                        <span className="truncate font-mono text-xs text-foreground">
+                        <span className="truncate font-mono text-sm text-foreground">
                           {ref.name}
                           {ref.serverId !== DEFAULT_CATALOG_SERVER_ID ? (
                             <span className="text-muted-foreground"> · {ref.serverId}</span>
@@ -422,7 +537,7 @@ export function WordPressSiteToolsCard({
                           onClick={() =>
                             setStaged({
                               ...staged,
-                              allow: staged.allow.filter((r) => !refEquals(r, ref)),
+                              deny: staged.deny.filter((r) => !refEquals(r, ref)),
                             })
                           }
                         >
@@ -431,112 +546,37 @@ export function WordPressSiteToolsCard({
                       </li>
                     ))}
                   </ul>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-end gap-2">
-                  <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">
-                    Tool name
-                    <Input
-                      value={addName}
-                      onChange={(e) => setAddName(e.target.value)}
-                      placeholder="ewpa/get-post"
-                      className="w-56 max-w-full"
-                    />
-                  </label>
-                  <label className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">
-                    Server
-                    <Input
-                      value={addServerId}
-                      onChange={(e) => setAddServerId(e.target.value)}
-                      className="w-48 max-w-full"
-                    />
-                  </label>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={!addName.trim() || !addServerId.trim()}
-                    onClick={() => {
-                      const ref = { serverId: addServerId.trim(), name: addName.trim() };
-                      if (!staged.allow.some((r) => refEquals(r, ref))) {
-                        setStaged({ ...staged, allow: [...staged.allow, ref] });
-                      }
-                      setAddName("");
-                    }}
-                  >
-                    Add
-                  </Button>
                 </div>
-                <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  Tool names come from the site&apos;s own catalog (ask the assistant to list a
-                  site&apos;s tools, or see the pipelines above for the ones Cinatra&apos;s own
-                  features use). The default server is {DEFAULT_CATALOG_SERVER_ID}.
+              ) : null}
+
+              <form action={formAction} className="mt-3">
+                <Input type="hidden" name="instanceId" value={instanceId} />
+                <Input type="hidden" name="policy" value={policyJson(staged)} />
+                <SubmitButton label="Save tool selection" disabled={!dirty} />
+              </form>
+
+              {policy.updatedAt ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Last changed {new Date(policy.updatedAt).toLocaleString()}
+                  {policy.updatedBy ? ` by ${policy.updatedBy}` : ""}.
                 </p>
-              </div>
-            ) : null}
+              ) : null}
+            </>
+          )}
 
-            {staged.deny.length > 0 ? (
-              <div className="mt-3" data-testid="site-tools-deny-list">
-                <p className="text-[11px] font-semibold text-muted-foreground">
-                  Denied (always blocked, even in &quot;All site tools&quot; mode)
-                </p>
-                <ul className="mt-1 flex flex-col gap-1.5">
-                  {staged.deny.map((ref) => (
-                    <li
-                      key={`${ref.serverId} ${ref.name}`}
-                      data-corner="box"
-                      className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-1.5"
-                    >
-                      <span className="truncate font-mono text-xs text-foreground">
-                        {ref.name}
-                        {ref.serverId !== DEFAULT_CATALOG_SERVER_ID ? (
-                          <span className="text-muted-foreground"> · {ref.serverId}</span>
-                        ) : null}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() =>
-                          setStaged({
-                            ...staged,
-                            deny: staged.deny.filter((r) => !refEquals(r, ref)),
-                          })
-                        }
-                      >
-                        Remove
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            <form action={formAction} className="mt-3">
-              <Input type="hidden" name="instanceId" value={instanceId} />
-              <Input type="hidden" name="policy" value={policyJson(staged)} />
-              <SubmitButton label="Save tool selection" disabled={!dirty} />
-            </form>
-
-            {policy.updatedAt ? (
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                Last changed {new Date(policy.updatedAt).toLocaleString()}
-                {policy.updatedBy ? ` by ${policy.updatedBy}` : ""}.
-              </p>
-            ) : null}
-          </>
-        )}
-
-        {result && !result.ok ? (
-          <p data-testid="site-tools-error" role="alert" className="mt-3 text-xs text-destructive">
-            {result.message}
-          </p>
-        ) : null}
-        {result?.ok ? (
-          <p data-testid="site-tools-saved" className="mt-3 text-xs text-muted-foreground">
-            Tool selection saved.
-          </p>
-        ) : null}
-      </div>
-    </div>
+          {result && !result.ok ? (
+            <FieldError data-testid="site-tools-error" className="mt-3">
+              {result.message}
+            </FieldError>
+          ) : null}
+          {result?.ok ? (
+            <p data-testid="site-tools-saved" className="mt-3 text-sm text-muted-foreground">
+              Tool selection saved.
+            </p>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

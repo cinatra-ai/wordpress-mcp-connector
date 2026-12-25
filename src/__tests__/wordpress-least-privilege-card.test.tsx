@@ -88,6 +88,17 @@ function cardEl(container: HTMLElement): HTMLElement {
 }
 
 describe("WordPressLeastPrivilegeCard — Administrator (loud warning)", () => {
+  it("is advice, not an error: the default Alert with its triangle; only the badge is destructive", async () => {
+    const card = cardEl(await renderCard(KNOWN_ADMIN));
+
+    expect(card.getAttribute("data-slot")).toBe("alert");
+    expect(card.getAttribute("data-variant")).toBe("default");
+    expect(card.querySelectorAll(":scope > svg")).toHaveLength(1);
+    const badge = card.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe("Administrator");
+    expect(badge?.getAttribute("data-variant")).toBe("destructive");
+  });
+
   it("renders the loud Administrator warning with the exact reach-callout copy", async () => {
     const container = await renderCard(KNOWN_ADMIN);
     const card = cardEl(container);
