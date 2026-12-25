@@ -24,7 +24,8 @@
 // non-administrator." There is no code path in this component that renders an
 // empty/absent card.
 
-import { Badge } from "@cinatra-ai/design-primitives";
+import { TriangleAlert } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle, Badge } from "@cinatra-ai/design-primitives";
 import type { ConnectedSiteMetadata } from "./deps";
 
 /** Shown whenever a role NAME is actually being relied on (the known states) —
@@ -109,12 +110,6 @@ const BADGE_VARIANT: Record<Tone, "destructive" | "warning" | "success"> = {
   ok: "success",
 };
 
-const PANEL_CLASS: Record<Tone, string> = {
-  danger: "border-destructive/30 bg-destructive/5",
-  caution: "border-warning/30 bg-warning/5",
-  ok: "border-line bg-surface",
-};
-
 export type WordPressLeastPrivilegeCardProps = {
   metadata: ConnectedSiteMetadata;
 };
@@ -123,19 +118,21 @@ export function WordPressLeastPrivilegeCard({ metadata }: WordPressLeastPrivileg
   const descriptor = describeConnectedSiteRole(metadata);
 
   return (
-    <div
+    <Alert
+      variant={descriptor.tone === "danger" ? "destructive" : "default"}
       data-testid="least-privilege-card"
       data-tone={descriptor.tone}
-      className={`mt-3 rounded-card border px-4 py-3 ${PANEL_CLASS[descriptor.tone]}`}
+      className="mt-3"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="text-[13px] font-semibold text-foreground">{descriptor.title}</p>
+      {descriptor.tone === "ok" ? null : <TriangleAlert aria-hidden="true" />}
+      <AlertTitle className="flex flex-wrap items-start justify-between gap-3">
+        <span>{descriptor.title}</span>
         <Badge variant={BADGE_VARIANT[descriptor.tone]}>{descriptor.badgeLabel}</Badge>
-      </div>
-      <p className="mt-1 text-xs leading-5 text-muted-foreground">{descriptor.body}</p>
-      {descriptor.showHonestLimit ? (
-        <p className="mt-2 text-[11px] leading-5 text-muted-foreground/80">{HONEST_LIMIT_NOTE}</p>
-      ) : null}
-    </div>
+      </AlertTitle>
+      <AlertDescription>
+        <p>{descriptor.body}</p>
+        {descriptor.showHonestLimit ? <p>{HONEST_LIMIT_NOTE}</p> : null}
+      </AlertDescription>
+    </Alert>
   );
 }

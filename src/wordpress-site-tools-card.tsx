@@ -32,7 +32,8 @@
 import { useActionState, useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
 
-import { Badge, Button, Input } from "@cinatra-ai/design-primitives";
+import { TriangleAlert } from "lucide-react";
+import { Alert, AlertDescription, Badge, Button, Input } from "@cinatra-ai/design-primitives";
 import { setWordPressInstanceToolPolicyAction } from "./setup-actions";
 import type {
   InstanceToolPolicyMode,
@@ -240,7 +241,8 @@ export function WordPressSiteToolsCard({
               <li
                 key={row.serverId}
                 data-testid="site-tools-server-row"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-line px-3 py-2"
+                data-corner="box"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2"
               >
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-xs text-foreground">
@@ -283,7 +285,8 @@ export function WordPressSiteToolsCard({
               <li
                 key={pipeline.key}
                 data-testid={`site-tools-pipeline-${pipeline.key}`}
-                className="rounded-card border border-line px-3 py-2"
+                data-corner="box"
+                className="rounded-xl border border-line px-3 py-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">{pipeline.label}</span>
@@ -382,13 +385,13 @@ export function WordPressSiteToolsCard({
               </Button>
             </div>
             {staged.mode === "open" ? (
-              <p
-                data-testid="site-tools-open-warning"
-                className="mt-2 rounded-card border border-warning/30 bg-warning/5 px-3 py-2 text-xs leading-5 text-muted-foreground"
-              >
-                All tools the site advertises — including destructive ones — become callable
-                (minus the deny list). Prefer selecting only what your pipelines need.
-              </p>
+              <Alert data-testid="site-tools-open-warning" className="mt-2">
+                <TriangleAlert aria-hidden="true" />
+                <AlertDescription>
+                  All tools the site advertises — including destructive ones — become callable
+                  (minus the deny list). Prefer selecting only what your pipelines need.
+                </AlertDescription>
+              </Alert>
             ) : null}
 
             {staged.mode === "restricted" ? (
@@ -404,7 +407,8 @@ export function WordPressSiteToolsCard({
                       <li
                         key={`${ref.serverId} ${ref.name}`}
                         data-testid="site-tools-allow-entry"
-                        className="flex items-center justify-between gap-2 rounded-card border border-line px-3 py-1.5"
+                        data-corner="box"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-1.5"
                       >
                         <span className="truncate font-mono text-xs text-foreground">
                           {ref.name}
@@ -479,7 +483,8 @@ export function WordPressSiteToolsCard({
                   {staged.deny.map((ref) => (
                     <li
                       key={`${ref.serverId} ${ref.name}`}
-                      className="flex items-center justify-between gap-2 rounded-card border border-line px-3 py-1.5"
+                      data-corner="box"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-1.5"
                     >
                       <span className="truncate font-mono text-xs text-foreground">
                         {ref.name}

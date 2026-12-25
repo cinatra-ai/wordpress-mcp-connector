@@ -23,7 +23,15 @@
 
 import { useEffect, useState } from "react";
 
-import { Badge, Button, Input } from "@cinatra-ai/design-primitives";
+import { TriangleAlert } from "lucide-react";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Input,
+} from "@cinatra-ai/design-primitives";
 import { setWordPressTrustedSiteModeAction } from "./setup-actions";
 import type {
   NativeReadInjectionExplain,
@@ -150,29 +158,27 @@ export function WordPressTrustedSiteCard({
       </div>
 
       {ceremonyOpen && needsAck ? (
-        <div
-          data-testid="trusted-site-disclosure"
-          className="mt-3 rounded-card border border-warning/30 bg-warning/5 px-4 py-3"
-        >
-          <p className="text-[13px] font-semibold text-foreground">
+        <Alert data-testid="trusted-site-disclosure" className="mt-3">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>
             Before you enable — read this (disclosure {TRUSTED_SITE_DISCLOSURE_V1.version})
-          </p>
-          <p className="mt-2 text-xs leading-5 text-muted-foreground">
-            {TRUSTED_SITE_DISCLOSURE_V1.text}
-          </p>
-          <div className="mt-3 flex flex-wrap gap-3">
-            <form action={setWordPressTrustedSiteModeAction}>
-              <Input type="hidden" name="instanceId" value={instanceId} />
-              <Input type="hidden" name="mode" value="trusted_site" />
-              <Button type="submit" formNoValidate>
-                {confirmLabel}
+          </AlertTitle>
+          <AlertDescription>
+            <p>{TRUSTED_SITE_DISCLOSURE_V1.text}</p>
+            <div className="flex flex-wrap gap-3">
+              <form action={setWordPressTrustedSiteModeAction}>
+                <Input type="hidden" name="instanceId" value={instanceId} />
+                <Input type="hidden" name="mode" value="trusted_site" />
+                <Button type="submit" formNoValidate>
+                  {confirmLabel}
+                </Button>
+              </form>
+              <Button type="button" variant="ghost" onClick={() => setCeremonyOpen(false)}>
+                Cancel
               </Button>
-            </form>
-            <Button type="button" variant="ghost" onClick={() => setCeremonyOpen(false)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
+            </div>
+          </AlertDescription>
+        </Alert>
       ) : null}
     </div>
   );

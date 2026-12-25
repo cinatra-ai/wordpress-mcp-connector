@@ -1,6 +1,18 @@
 // Test-only host-module double: no product classes or variant recipes.
 import * as React from "react";
 
+export function Alert({ variant = "default", ...props }: React.ComponentProps<"div"> & { variant?: string }) {
+  return <div data-slot="alert" data-variant={variant} role="alert" {...props} />;
+}
+
+export function AlertTitle(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-title" {...props} />;
+}
+
+export function AlertDescription(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-description" {...props} />;
+}
+
 export function Badge({ variant: _variant, ...props }: React.ComponentProps<"span"> & { variant?: string }) {
   return <span data-slot="badge" {...props} />;
 }
