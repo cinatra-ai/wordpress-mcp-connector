@@ -1,6 +1,5 @@
 import Link from "next/link";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
-import { Unplug } from "lucide-react";
 import {
   Badge,
   Button,
@@ -9,7 +8,6 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Input,
 } from "@cinatra-ai/design-primitives";
 // The connector setup PAGE shell — renders the page header AND content in the
 // SAME centered Wide column (max-w-3xl · 768px), so the header's left edge
@@ -41,7 +39,7 @@ import {
   type SiteServerHealthRow,
   type WordPressMcpInstance,
 } from "./deps";
-import { deleteWordPressInstanceAction } from "./setup-actions";
+import { WordPressDisconnectButton } from "./wordpress-disconnect-button";
 import { WordPressNangoConnectCard } from "./wordpress-nango-connect-card";
 import { WordPressTrustedSiteCard } from "./wordpress-trusted-site-card";
 import { WordPressLeastPrivilegeCard } from "./wordpress-least-privilege-card";
@@ -323,13 +321,7 @@ function WordPressConnectionsSection({
                     Open admin
                   </Link>
                 </Button>
-                <form action={deleteWordPressInstanceAction}>
-                  <Input type="hidden" name="instanceId" value={instance.id} />
-                  <Button type="submit" formNoValidate variant="destructive">
-                    <Unplug data-icon="inline-start" aria-hidden="true" />
-                    Disconnect
-                  </Button>
-                </form>
+                <WordPressDisconnectButton instanceId={instance.id} />
               </div>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">

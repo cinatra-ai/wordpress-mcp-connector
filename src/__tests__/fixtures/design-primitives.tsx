@@ -1,5 +1,6 @@
 // Test-only host-module double: no product classes or variant recipes.
 import * as React from "react";
+import { AlertDialog as Radix } from "radix-ui";
 
 export function Alert({ variant = "default", ...props }: React.ComponentProps<"div"> & { variant?: string }) {
   return <div data-slot="alert" data-variant={variant} role="alert" {...props} />;
@@ -74,4 +75,42 @@ export function FieldDescription(props: React.ComponentProps<"p">) {
 
 export function FieldError(props: React.ComponentProps<"div">) {
   return <div data-slot="field-error" role="alert" {...props} />;
+}
+
+// The dialog keeps its behaviour (open, close, focus), so it is the real one.
+export const AlertDialog = Radix.Root;
+export const AlertDialogTrigger = Radix.Trigger;
+
+export function AlertDialogContent(props: React.ComponentProps<typeof Radix.Content>) {
+  return (
+    <Radix.Portal>
+      <Radix.Content data-slot="alert-dialog-content" {...props} />
+    </Radix.Portal>
+  );
+}
+
+export function AlertDialogHeader(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-dialog-header" {...props} />;
+}
+
+export function AlertDialogFooter(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-dialog-footer" {...props} />;
+}
+
+export function AlertDialogTitle(props: React.ComponentProps<typeof Radix.Title>) {
+  return <Radix.Title data-slot="alert-dialog-title" {...props} />;
+}
+
+export function AlertDialogDescription(props: React.ComponentProps<typeof Radix.Description>) {
+  return <Radix.Description data-slot="alert-dialog-description" {...props} />;
+}
+
+export function AlertDialogCancel(props: React.ComponentProps<typeof Radix.Cancel>) {
+  return <Radix.Cancel data-slot="alert-dialog-cancel" {...props} />;
+}
+
+export function AlertDialogAction({ variant: _variant, ...props }: React.ComponentProps<typeof Radix.Action> & {
+  variant?: string;
+}) {
+  return <Radix.Action data-slot="alert-dialog-action" {...props} />;
 }

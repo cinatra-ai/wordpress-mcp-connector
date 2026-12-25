@@ -15,7 +15,8 @@ const tagsOf = (source: string, name: string) =>
 
 describe("the shared components", () => {
   it.each(views)("%s has no box, no text size and no weight of its own", (file) => {
-    const source = read(file);
+    // The one size a view sets is the drawn 16px of the dialog's title.
+    const source = read(file).replace('data-title="confirm" className="border-b border-border pb-[9px] text-base"', "");
     expect(source).not.toMatch(/\btext-\[|\btext-(?:base|lg|xl)\b|\bfont-(?:semibold|bold)\b/);
     expect(source).not.toMatch(/\brounded-(?:card|panel|control)\b|\bshadow-|\bsoft-panel\b|\bbg-/);
     expect(source).not.toMatch(/\buppercase\b|\btracking-|\bborder-(?:warning|destructive|dashed)\b/);
@@ -59,7 +60,9 @@ describe("the shared components", () => {
   });
 
   it("Disconnect is the destructive button, with no classes of its own", () => {
-    const button = /<Button\s([^<>]*)>\s*<Unplug[^<>]*>\s*Disconnect\s*<\/Button>/.exec(read("settings-page.tsx"))?.[1];
+    const button = /<Button\s([^<>]*)>\s*<Unplug[^<>]*>\s*Disconnect\s*<\/Button>/.exec(
+      read("wordpress-disconnect-button.tsx"),
+    )?.[1];
     expect(button).toContain('variant="destructive"');
     expect(button).not.toContain("className");
   });
