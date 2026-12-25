@@ -126,7 +126,8 @@ export function WordPressLeastPrivilegeCard({ metadata }: WordPressLeastPrivileg
     <div
       data-testid="least-privilege-card"
       data-tone={descriptor.tone}
-      className={`mt-3 rounded-card border px-4 py-3 ${PANEL_CLASS[descriptor.tone]}`}
+      data-corner="box"
+      className={`mt-3 rounded-xl border px-4 py-3 ${PANEL_CLASS[descriptor.tone]}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="text-[13px] font-semibold text-foreground">{descriptor.title}</p>
