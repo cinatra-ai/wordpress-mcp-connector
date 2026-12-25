@@ -257,6 +257,21 @@ type InstanceConnectionGateShape = {
 // so the follow-up core-eviction PR re-points mechanically.
 // ---------------------------------------------------------------------------
 
+/** What is known after one file was sent to a site's media library (cinatra#4893). */
+export type WordPressMediaAnswer =
+  | { state: "done"; mediaId: number; sourceUrl?: string }
+  | { state: "refused"; reason: string }
+  | { state: "not-known"; reason: string };
+
+/** The statuses that refuse a request before it is carried out. Any other one leaves it open what was done: 408 and
+ *  499, for example, end the wait for a request that may still be running. */
+const MEDIA_REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 406, 410, 411, 413, 414, 415, 422, 429, 431, 451]);
+
+/** A file of 25 MiB takes longer than the other calls. */
+const MEDIA_TIMEOUT_MS = 120_000;
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 export type WordPressClient = {
   getWordPressAPISettings(): WordPressAPISettings;
   getWordPressLoggingSettings(): { enabled: boolean; directory: string };
@@ -331,6 +346,12 @@ export type WordPressClient = {
     imageMimeType: string;
     title: string;
   }): Promise<{ mediaId: number; sourceUrl?: string }>;
+  sendWordPressMedia(input: {
+    instance: WordPressInstanceSettings;
+    bytes: Uint8Array;
+    mimeType: string;
+    title: string;
+  }): Promise<WordPressMediaAnswer>;
   listWordPressWebhookSubscriptions(
     instance: Pick<WordPressInstanceSettings, "siteUrl" | "username" | "applicationPassword">,
   ): Promise<WordPressWebhookSubscription[]>;
@@ -1336,6 +1357,82 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     };
   }
 
+  /**
+   * Send one file to the site's media library and say what is known afterwards
+   * (cinatra#4893). It sends the file once, never repeats it and never throws:
+   *   - `done`: the site answered with the id of the new media item;
+   *   - `refused`: it is known that no media item was made. Nothing was sent, or
+   *     the address the file was sent to refused it (`MEDIA_REFUSED_STATUSES`);
+   *   - `not-known`: every other end. The file may be on the site.
+   *
+   * A redirect is not followed. The answer of another page would say nothing about
+   * the file: a site can take the file and then redirect to a page that is missing.
+   *
+   * `uploadWordPressMedia` above keeps its own contract for its caller.
+   */
+  async function sendWordPressMedia(input: {
+    instance: WordPressInstanceSettings;
+    bytes: Uint8Array;
+    mimeType: string;
+    title: string;
+  }): Promise<WordPressMediaAnswer> {
+    const { instance, mimeType } = input;
+    const log = (kind: "request" | "response", body: unknown) =>
+      writeWordPressLogFile({ label: "wordpress-send-media", kind, body });
+    let endpoint: string;
+    let init: RequestInit;
+    try {
+      const auth = await resolveWordPressBasicAuth(instance);
+      const name = input.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "image";
+      const filename = `${name}.${inferFileExtension(mimeType)}`;
+      endpoint = buildRESTEndpoint(instance.siteUrl, "/media");
+      init = {
+        method: "POST",
+        headers: {
+          Authorization: auth.authHeader,
+          "Content-Type": mimeType,
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          Accept: "application/json",
+        },
+        body: Buffer.from(input.bytes),
+        cache: "no-store",
+        redirect: "manual",
+      };
+      await log("request", {
+        endpoint, method: "POST", siteUrl: instance.siteUrl, username: auth.username, fileName: filename, mimeType,
+        sizeBytes: input.bytes.byteLength,
+      });
+    } catch (error) {
+      return { state: "refused", reason: reasonOf(error) };
+    }
+
+    // From here on the file may have reached the site.
+    try {
+      const response = await fetchWithTimeout(endpoint, init, { timeoutMs: MEDIA_TIMEOUT_MS });
+      const { status } = response;
+      const payload: unknown = await response.json().catch(() => null);
+      // The log never changes what is known.
+      await log("response", { status, body: payload }).catch(() => undefined);
+      const { id, source_url: sourceUrl, message } = (payload ?? {}) as Record<string, unknown>;
+      const said = typeof message === "string" && message.trim() !== "" ? `: ${message.trim().slice(0, 300)}` : ".";
+      if (MEDIA_REFUSED_STATUSES.has(status)) {
+        return { state: "refused", reason: `The site answered with status ${status}${said}` };
+      }
+      if (status >= 300 && status < 400) {
+        return { state: "not-known", reason: `The site answered with a redirect (status ${status}), which was not followed.` };
+      }
+      if (status !== 200 && status !== 201) {
+        return { state: "not-known", reason: `The site answered with status ${status}${said}` };
+      }
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+        return { state: "not-known", reason: "The site's answer names no media item." };
+      }
+      return { state: "done", mediaId: id, ...(typeof sourceUrl === "string" && sourceUrl !== "" ? { sourceUrl } : {}) };
+    } catch (error) {
+      return { state: "not-known", reason: reasonOf(error) };
+    }
+  }
+
   async function syncWordPressInstanceToNango(instance: WordPressInstanceSettings) {
     if (!nango().isNangoConfigured()) {
       return;
@@ -1655,6 +1752,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     deleteWordPressPost,
     resolveWordPressBasicAuth,
     uploadWordPressMedia,
+    sendWordPressMedia,
     listWordPressWebhookSubscriptions,
     registerWordPressWebhookSubscription,
     deleteWordPressWebhookSubscription,
