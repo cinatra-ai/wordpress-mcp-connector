@@ -78,7 +78,7 @@ type HostWordPressMcpShape = {
   // the deps bindings below check for each at call time and degrade to null
   // (reads/preview) / fail loud (setter) so the connector never crashes on an
   // older host and the settings card renders the feature as unavailable.
-  readNativeInjectionPolicy?: (instanceId: string) => Promise<NativeReadInjectionPolicyView | null>;
+  readNativeInjectionPolicy?: (input: { instanceId: string }) => Promise<NativeReadInjectionPolicyView | null>;
   setNativeInjectionMode?: (input: { instanceId: string; mode: NativeReadInjectionMode }) => Promise<void>;
   explainNativeReadInjection?: (input: { instanceId: string }) => Promise<NativeReadInjectionExplain | null>;
   buildNativeReadInjection?: (input: NativeReadInjectionBuildInput) => Promise<NativeReadInjectionBuildResult | null>;
@@ -294,7 +294,7 @@ function buildHostBoundDeps(
     readNativeInjectionPolicy: async (instanceId) => {
       const svc = wordpressMcp();
       return typeof svc.readNativeInjectionPolicy === "function"
-        ? svc.readNativeInjectionPolicy(instanceId)
+        ? svc.readNativeInjectionPolicy({ instanceId })
         : null;
     },
     setNativeInjectionMode: async (input) => {
