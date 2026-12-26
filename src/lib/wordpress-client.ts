@@ -270,7 +270,15 @@ const MEDIA_REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404,
 /** A file of 25 MiB takes longer than the other calls. */
 const MEDIA_TIMEOUT_MS = 120_000;
 
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+function reasonOf(error: unknown): string {
+  try {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (typeof reason === "string" && reason.trim()) return reason;
+  } catch {
+    // Reading or converting the rejection can itself throw.
+  }
+  return "No error details were available.";
+}
 
 export type WordPressClient = {
   getWordPressAPISettings(): WordPressAPISettings;
@@ -1300,8 +1308,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         return "webp";
       case "image/gif":
         return "gif";
-      default:
+      case "image/jpeg":
         return "jpg";
+      default:
+        return undefined;
     }
   }
 
@@ -1313,7 +1323,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const auth = await resolveWordPressBasicAuth(input.instance);
     const filenameBase = input.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "blog-post-image";
-    const filename = `${filenameBase}.${inferFileExtension(input.imageMimeType)}`;
+    const filename = `${filenameBase}.${inferFileExtension(input.imageMimeType) ?? "jpg"}`;
     await writeWordPressLogFile({
       label: "wordpress-upload-media",
       kind: "request",
@@ -1377,14 +1387,20 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     title: string;
   }): Promise<WordPressMediaAnswer> {
     const { instance, mimeType } = input;
-    const log = (kind: "request" | "response", body: unknown) =>
-      writeWordPressLogFile({ label: "wordpress-send-media", kind, body });
+    const extension = inferFileExtension(mimeType);
+    if (!extension) {
+      return { state: "refused", reason: `Unsupported image type: ${mimeType || "(empty)"}.` };
+    }
+    // Start each log entry in order without waiting for capture.
+    const log = (kind: "request" | "response", body: unknown) => {
+      void writeWordPressLogFile({ label: "wordpress-send-media", kind, body }).catch(() => undefined);
+    };
     let endpoint: string;
     let init: RequestInit;
     try {
       const auth = await resolveWordPressBasicAuth(instance);
       const name = input.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "image";
-      const filename = `${name}.${inferFileExtension(mimeType)}`;
+      const filename = `${name}.${extension}`;
       endpoint = buildRESTEndpoint(instance.siteUrl, "/media");
       init = {
         method: "POST",
@@ -1398,7 +1414,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         cache: "no-store",
         redirect: "manual",
       };
-      await log("request", {
+      log("request", {
         endpoint, method: "POST", siteUrl: instance.siteUrl, username: auth.username, fileName: filename, mimeType,
         sizeBytes: input.bytes.byteLength,
       });
@@ -1411,8 +1427,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       const response = await fetchWithTimeout(endpoint, init, { timeoutMs: MEDIA_TIMEOUT_MS });
       const { status } = response;
       const payload: unknown = await response.json().catch(() => null);
-      // The log never changes what is known.
-      await log("response", { status, body: payload }).catch(() => undefined);
+      log("response", { status, body: payload });
       const { id, source_url: sourceUrl, message } = (payload ?? {}) as Record<string, unknown>;
       const said = typeof message === "string" && message.trim() !== "" ? `: ${message.trim().slice(0, 300)}` : ".";
       if (MEDIA_REFUSED_STATUSES.has(status)) {

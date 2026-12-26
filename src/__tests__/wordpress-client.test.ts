@@ -623,8 +623,8 @@ describe("sendWordPressMedia", () => {
       "@cinatra-ai/host:instance-connection-gate": over.gate ?? buildGate(),
     });
     const client = createWordPressClient(built.ctx);
-    return { ...built, send: (title = "A lighthouse", instance = INSTANCE) =>
-      client.sendWordPressMedia({ instance, bytes: BYTES, mimeType: "image/png", title }) };
+    return { ...built, send: (title = "A lighthouse", instance = INSTANCE, mimeType = "image/png") =>
+      client.sendWordPressMedia({ instance, bytes: BYTES, mimeType, title }) };
   };
   const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
     fetchMock.mockResolvedValueOnce(jsonResponse(body, { status, headers }));
@@ -655,13 +655,74 @@ describe("sendWordPressMedia", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("answers refused, and sends nothing, when the connection may not be used or its record cannot be written", async () => {
+  it.each(["image/avif", "image/svg+xml", ""])("refuses type '%s' before checking credentials", async (type) => {
+    const gate = buildGate();
+    await expect(setup({ gate }).send(undefined, undefined, type)).resolves.toEqual({
+      state: "refused", reason: expect.stringContaining(type || "(empty)"),
+    });
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Changing the extension returned by the matching inferFileExtension case breaks this check.
+  it.each([
+    ["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"], ["image/gif", "gif"],
+  ])("names a %s file with the .%s ending", async (type, extension) => {
+    answer(201, { id: 41 });
+    await expect(setup().send("Photo", INSTANCE, type)).resolves.toEqual({ state: "done", mediaId: 41 });
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "Content-Disposition": `attachment; filename="photo.${extension}"`,
+    });
+  });
+
+  it("answers refused, and sends nothing, when the connection may not be used", async () => {
     const gate = buildGate({ enforceInstanceConnectionUse: vi.fn(async () => { throw new Error("denied"); }) });
     await expect(setup({ gate }).send()).resolves.toEqual({ state: "refused", reason: "denied" });
-    const logged = setup({ config: { loggingEnabled: true } });
-    logged.capture.mockRejectedValue(new Error("log down"));
-    await expect(logged.send()).resolves.toEqual({ state: "refused", reason: "log down" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => unknown]>([
+    ["no prototype", () => Object.create(null)],
+    ["a throwing conversion", () => ({ toString() { throw new Error(); } })],
+    ["a throwing message", () => Object.defineProperty(new Error(), "message", { get() { throw new Error(); } })],
+    ["a numeric message", () => Object.assign(new Error(), { message: 42 })],
+    ["a blank message", () => new Error("  ")],
+  ])("keeps the outcome when a rejection has %s", async (_name, rejection) => {
+    const gate = buildGate({ enforceInstanceConnectionUse: vi.fn().mockRejectedValue(rejection()) });
+    await expect(setup({ gate }).send()).resolves.toEqual({ state: "refused", reason: expect.stringMatching(/\S/) });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockRejectedValueOnce(rejection());
+    await expect(setup().send()).resolves.toEqual({ state: "not-known", reason: expect.stringMatching(/\S/) });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // Changing MEDIA_TIMEOUT_MS or omitting the timeoutMs option shifts the abort.
+  it("answers not-known at 120 seconds when fetch waits for its signal", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    try {
+      fetchMock.mockImplementationOnce((_url, { signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }));
+      const settled = vi.fn();
+      const pending = setup().send().then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith({ state: "not-known", reason: expect.stringContaining("120000ms") });
+      await pending;
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it.each([301, 302, 303, 307, 308])("answers not-known on a redirect with status %d, and does not follow it", async (status) => {
@@ -714,12 +775,19 @@ describe("sendWordPressMedia", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the answer of the site when the log of it cannot be written, and logs no credential", async () => {
+  it.each<[string, () => Promise<void>]>([
+    ["never settles", () => new Promise<void>(() => {})],
+    ["throws", () => { throw new Error("log down"); }],
+    ["rejects", () => Promise.reject(new Error("log down"))],
+  ])("returns the site's answer when capture %s for both entries", async (_name, capture) => {
     const logged = setup({ config: { loggingEnabled: true } });
-    logged.capture.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("log down"));
+    logged.capture.mockImplementation(capture);
     answer(201, { id: 41 });
     await expect(logged.send()).resolves.toEqual({ state: "done", mediaId: 41 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(logged.capture).toHaveBeenCalledTimes(2);
+    expect(logged.capture).toHaveBeenNthCalledWith(1, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "request" }));
+    expect(logged.capture).toHaveBeenNthCalledWith(2, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "response" }));
     expect(JSON.stringify(logged.capture.mock.calls)).not.toMatch(/app-pass-1|Basic /);
   });
 });
