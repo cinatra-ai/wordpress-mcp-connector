@@ -1367,6 +1367,23 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     };
   }
 
+  function matchesImageSignature(bytes: Buffer, mimeType: string) {
+    switch (mimeType) {
+      case "image/png":
+        return bytes.toString("hex", 0, 8) === "89504e470d0a1a0a";
+      case "image/jpeg":
+        return bytes.toString("hex", 0, 3) === "ffd8ff";
+      case "image/gif": {
+        const version = bytes.toString("latin1", 0, 6);
+        return version === "GIF87a" || version === "GIF89a";
+      }
+      case "image/webp":
+        return bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
+      default:
+        return false;
+    }
+  }
+
   /**
    * Send one file to the site's media library and say what is known afterwards
    * (cinatra#4893). It sends the file once, never repeats it and never throws:
@@ -1374,6 +1391,9 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
    *   - `refused`: it is known that no media item was made. Nothing was sent, or
    *     the address the file was sent to refused it (`MEDIA_REFUSED_STATUSES`);
    *   - `not-known`: every other end. The file may be on the site.
+   *
+   * Before reading credentials or logging, it refuses unsupported types and files
+   * whose first bytes do not match the given type. It only checks the signature.
    *
    * A redirect is not followed. The answer of another page would say nothing about
    * the file: a site can take the file and then redirect to a page that is missing.
@@ -1398,6 +1418,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     let endpoint: string;
     let init: RequestInit;
     try {
+      const bytes = Buffer.from(input.bytes);
+      if (!matchesImageSignature(bytes, mimeType)) {
+        return { state: "refused", reason: `The file's first bytes do not match ${mimeType}.` };
+      }
       const auth = await resolveWordPressBasicAuth(instance);
       const name = input.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "image";
       const filename = `${name}.${extension}`;
@@ -1410,13 +1434,13 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           "Content-Disposition": `attachment; filename="${filename}"`,
           Accept: "application/json",
         },
-        body: Buffer.from(input.bytes),
+        body: bytes,
         cache: "no-store",
         redirect: "manual",
       };
       log("request", {
         endpoint, method: "POST", siteUrl: instance.siteUrl, username: auth.username, fileName: filename, mimeType,
-        sizeBytes: input.bytes.byteLength,
+        sizeBytes: bytes.byteLength,
       });
     } catch (error) {
       return { state: "refused", reason: reasonOf(error) };
@@ -1427,8 +1451,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       const response = await fetchWithTimeout(endpoint, init, { timeoutMs: MEDIA_TIMEOUT_MS });
       const { status } = response;
       const payload: unknown = await response.json().catch(() => null);
-      log("response", { status, body: payload });
       const { id, source_url: sourceUrl, message } = (payload ?? {}) as Record<string, unknown>;
+      log("response", { status, body: payload });
       const said = typeof message === "string" && message.trim() !== "" ? `: ${message.trim().slice(0, 300)}` : ".";
       if (MEDIA_REFUSED_STATUSES.has(status)) {
         return { state: "refused", reason: `The site answered with status ${status}${said}` };

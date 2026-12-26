@@ -615,16 +615,23 @@ describe("installCatalogPluginRemote — REST-403-is-the-authority, no escalatio
 // cinatra#4893: what is known after a file was sent. A person is told from this whether the file is on the site, so a
 // lost or unclear answer must never read as a refusal.
 describe("sendWordPressMedia", () => {
-  const BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const files: [string, string, Uint8Array][] = [
+    ["image/png", "png", png],
+    ["image/jpeg", "jpg", new Uint8Array([0xff, 0xd8, 0xff])],
+    ["image/gif", "gif", Buffer.from("GIF87a")],
+    ["image/webp", "webp", Buffer.from("RIFF\x24\0\0\0WEBP")],
+  ];
   const setup = (over: { gate?: ReturnType<typeof buildGate>; config?: Record<string, unknown> } = {}) => {
+    const nango = buildNango();
     const built = buildCtx({
       "@cinatra-ai/host:connector-config": buildConfigStore({ wordpress: { instances: [INSTANCE], ...over.config } }).impl,
-      "nango-system": buildNango(),
+      "nango-system": nango,
       "@cinatra-ai/host:instance-connection-gate": over.gate ?? buildGate(),
     });
     const client = createWordPressClient(built.ctx);
-    return { ...built, send: (title = "A lighthouse", instance = INSTANCE, mimeType = "image/png") =>
-      client.sendWordPressMedia({ instance, bytes: BYTES, mimeType, title }) };
+    return { ...built, nango, send: (title = "A lighthouse", instance = INSTANCE, mimeType = "image/png", bytes: Uint8Array = png) =>
+      client.sendWordPressMedia({ instance, bytes, mimeType, title }) };
   };
   const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
     fetchMock.mockResolvedValueOnce(jsonResponse(body, { status, headers }));
@@ -638,7 +645,7 @@ describe("sendWordPressMedia", () => {
     expect(new URL(url).searchParams.get("rest_route")).toBe("/wp/v2/media");
     expect(init).toMatchObject({ method: "POST", redirect: "manual",
       headers: { "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="a-lighthouse.png"' } });
-    expect(new Uint8Array(init.body as Buffer)).toEqual(BYTES);
+    expect(new Uint8Array(init.body as Buffer)).toEqual(png);
   });
 
   it("answers a media item without an address, and names a file without a title", async () => {
@@ -655,6 +662,30 @@ describe("sendWordPressMedia", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["<html>", '{"message": "Sorry'])("answers refused on status 403 with incomplete or invalid JSON (%s)", async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
+    await expect(setup().send()).resolves.toEqual({ state: "refused", reason: "The site answered with status 403." });
+  });
+
+  it("keeps the site's answer when capture deletes response fields in place", async () => {
+    const { send, capture } = setup({ config: { loggingEnabled: true } });
+    const redacted: number[] = [];
+    type Entry = { kind: string; body: { status: number; body: Record<string, unknown> } };
+    capture.mockImplementation(async (_channel?: string, entry?: Entry) => {
+      if (entry?.kind !== "response") return;
+      const { status, body } = entry.body;
+      delete body.id;
+      delete body.source_url;
+      delete body.message;
+      redacted.push(status);
+    });
+    answer(201, { id: 41, source_url: "https://site.example/a.png" });
+    await expect(send()).resolves.toEqual({ state: "done", mediaId: 41, sourceUrl: "https://site.example/a.png" });
+    answer(403, { message: "Denied." });
+    await expect(send()).resolves.toEqual({ state: "refused", reason: "The site answered with status 403: Denied." });
+    expect(redacted).toEqual([201, 403]);
+  });
+
   it.each(["image/avif", "image/svg+xml", ""])("refuses type '%s' before checking credentials", async (type) => {
     const gate = buildGate();
     await expect(setup({ gate }).send(undefined, undefined, type)).resolves.toEqual({
@@ -664,12 +695,38 @@ describe("sendWordPressMedia", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // Changing the extension returned by the matching inferFileExtension case breaks this check.
-  it.each([
-    ["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"], ["image/gif", "gif"],
-  ])("names a %s file with the .%s ending", async (type, extension) => {
+  const mismatches: [string, string, Uint8Array][] = files.flatMap(([type]) =>
+    files.filter(([other]) => other !== type).map(([other, , bytes]): [string, string, Uint8Array] =>
+      [type, other, bytes]),
+  );
+  it.each<[string, string, Uint8Array]>([
+    ...mismatches,
+    ["image/png", "text", Buffer.from("hello")],
+    ["image/png", "an empty file", new Uint8Array()],
+    ["image/png", "a truncated signature", png.slice(0, -1)],
+    ["image/webp", "WAV", Buffer.from("RIFF\x24\0\0\0WAVE")],
+  ])("refuses %s with bytes from %s before reading credentials or logging", async (type, _source, bytes) => {
+    const gate = buildGate();
+    const { send, capture, nango } = setup({ gate, config: { loggingEnabled: true } });
+    await expect(send("Photo", INSTANCE, type, bytes)).resolves.toEqual({
+      state: "refused", reason: `The file's first bytes do not match ${type}.`,
+    });
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(nango.getNangoCredentials).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("also accepts GIF89a", async () => {
     answer(201, { id: 41 });
-    await expect(setup().send("Photo", INSTANCE, type)).resolves.toEqual({ state: "done", mediaId: 41 });
+    await expect(setup().send("Photo", INSTANCE, "image/gif", Buffer.from("GIF89a"))).resolves.toEqual({
+      state: "done", mediaId: 41,
+    });
+  });
+
+  it.each(files)("names a %s file with the .%s ending", async (type, extension, bytes) => {
+    answer(201, { id: 41 });
+    await expect(setup().send("Photo", INSTANCE, type, bytes)).resolves.toEqual({ state: "done", mediaId: 41 });
     expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
       "Content-Disposition": `attachment; filename="photo.${extension}"`,
     });
