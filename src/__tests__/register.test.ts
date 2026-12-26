@@ -442,6 +442,9 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
 
 describe("register(ctx) — relocated WordPress client provider-flip (cinatra#975 Wave 3)", () => {
   function activateCapturing(impls: Record<string, unknown> = {}) {
+    const getActor = vi.fn(async (): Promise<{
+      userId: string; organizationId: string | null; orgRole: string | null;
+    } | null> => ({ userId: "user-1", organizationId: "org-1", orgRole: "admin" }));
     const registerProvider = vi.fn();
     const resolveProviders = vi.fn((capability: string) =>
       impls[capability] !== undefined
@@ -449,11 +452,12 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
         : [],
     );
     const ctx = {
+      authSession: { getActor },
       capabilities: { registerProvider, resolveProviders },
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as never;
     register(ctx);
-    return { registerProvider, resolveProviders };
+    return { registerProvider, resolveProviders, getActor };
   }
 
   function registeredImpl(registerProvider: ReturnType<typeof vi.fn>, capability: string) {
@@ -546,7 +550,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
         throw new Error(`Unexpected WordPress route: ${route}`);
       });
       vi.stubGlobal("fetch", fetchMock);
-      const { registerProvider, resolveProviders } = activateCapturing({
+      const { registerProvider, resolveProviders, getActor } = activateCapturing({
         "@cinatra-ai/host:connector-config": {
           read: (key: string, fallback: unknown) => store[key] ?? fallback,
           write,
@@ -564,7 +568,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
           userId?: string;
         }): Promise<{ handled: boolean }>;
       };
-      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials, settingsResponse };
+      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials, settingsResponse, getActor };
     }
 
     it("registers the WordPress provider without resolving services at activation", () => {
@@ -594,6 +598,45 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       })).resolves.toEqual({ handled: true });
     });
 
+    // red-first-pin: stores the session organization and user even when the connection names another user
+    it("stores the session organization and user even when the connection names another user", async () => {
+      const { provider, store } = setup();
+      await provider.materialize({ ...input, scope: "app", userId: "user-2" });
+      expect(store.wordpress.instances).toMatchObject([{ orgId: "org-1", runBy: "user-1" }]);
+    });
+
+    it("saves a new site without a binding when there is no active organization", async () => {
+      const { provider, getActor, store } = setup();
+      getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
+      await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
+      const [saved] = store.wordpress.instances;
+      expect(saved.connectionId).toBe(input.connectionId);
+      expect(saved.orgId).toBeUndefined();
+      expect(saved.runBy).toBeUndefined();
+    });
+
+    // red-first-pin: binds an unbound connection to the session on the next save
+    it("binds an unbound connection to the session on the next save", async () => {
+      const { provider, getActor, store } = setup();
+      getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
+      await provider.materialize(input);
+      const { id } = store.wordpress.instances[0];
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([{ id, orgId: "org-1", runBy: "user-1" }]);
+    });
+
+    it("keeps the stored binding on reconnect with another organization or none", async () => {
+      const { provider, getActor, store } = setup();
+      await provider.materialize(input);
+      const binding = { orgId: "org-2", runBy: "user-2" };
+      Object.assign(store.wordpress.instances[0], binding);
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([binding]);
+      getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([binding]);
+    });
+
     // red-first-pin: saves the instance for app scope
     it("saves the instance for app scope", async () => {
       const { provider, store } = setup();
@@ -608,12 +651,13 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(store.wordpress.instances).toMatchObject([{ connectionId: input.connectionId }]);
     });
 
-    it("keeps the stored name when settings return HTML on reconnect", async () => {
+    // red-first-pin: uses the site URL when settings return HTML on reconnect
+    it("uses the site URL when settings return HTML on reconnect", async () => {
       const { provider, store, settingsResponse } = setup();
       await provider.materialize(input);
       settingsResponse.mockReturnValueOnce(new Response("<html></html>"));
       await provider.materialize(input);
-      expect(store.wordpress.instances).toMatchObject([{ name: "Site One" }]);
+      expect(store.wordpress.instances).toMatchObject([{ name: "https://site.example" }]);
     });
 
     // red-first-pin: uses the site URL when the title is empty on reconnect

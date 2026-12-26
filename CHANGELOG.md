@@ -5,7 +5,9 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person. A site title that cannot be read keeps the stored name.
+- When you have an active organization, saving a new or unbound WordPress connection in settings now links the site to you and that organization.
+
+- The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person.
 
 The 12 named per-operation WordPress tools (`wordpress_status`, `wordpress_instances_list`, `wordpress_post_create_draft`, `wordpress_post_status`, `wordpress_post_delete`, `wordpress_media_upload`, `wordpress_posts_list`, `wordpress_pages_list`, `wordpress_post_get_latest`, `wordpress_post_get`, `wordpress_post_update_meta`, `wordpress_post_update`) are gone (see the deletion entry below). Every caller now reaches a connected site's own MCP catalog through the two general-purpose, governed primitives `wordpress_site_tool_call` / `wordpress_site_tools_list` — list the catalog first, then call by its own `toolName`; there is no longer a fixed, per-primitive plugin requirement, since the generic primitives work against whatever ability catalog the connected site actually advertises.
 
