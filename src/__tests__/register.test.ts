@@ -537,6 +537,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
         store[key] = value;
       });
       const evict = vi.fn();
+      const getNangoCredentials = vi.fn(async () => credentials);
       const fetchMock = vi.fn(async (url: string) => {
         const route = new URL(url).searchParams.get("rest_route");
         if (route === "/wp/v2/users/me") return Response.json({ name: "WP Admin" });
@@ -550,21 +551,60 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
           write,
         },
         "nango-system": {
-          getNangoCredentials: async () => credentials,
+          getNangoCredentials,
           getNangoConnection: async () => null,
         },
         "@cinatra-ai/host:wordpress-mcp": { devInvalidateProbeCache: evict },
       });
       const provider = registeredImpl(registerProvider, "nango-connection-materializer") as {
-        materialize(connection: typeof input): Promise<{ handled: boolean }>;
+        materialize(connection: Omit<typeof input, "siteUrl"> & {
+          siteUrl?: string;
+          scope?: "app" | "user";
+          userId?: string;
+        }): Promise<{ handled: boolean }>;
       };
-      return { provider, resolveProviders, store, write, evict, fetchMock };
+      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials };
     }
 
     it("registers the WordPress provider without resolving services at activation", () => {
       const { provider, resolveProviders } = setup();
       expect(provider.materialize).toBeTypeOf("function");
       expect(resolveProviders).not.toHaveBeenCalled();
+    });
+
+    it("handles user scope without accessing the site or changing shared state", async () => {
+      const { provider, write, getNangoCredentials, fetchMock, evict } = setup();
+      await expect(provider.materialize({ ...input, scope: "user", userId: "user-1" }))
+        .resolves.toEqual({ handled: true });
+      expect(write).not.toHaveBeenCalled();
+      expect(getNangoCredentials).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(evict).not.toHaveBeenCalled();
+    });
+
+    it("handles user scope without a site URL", async () => {
+      const { provider } = setup();
+      await expect(provider.materialize({
+        connectorKey: input.connectorKey,
+        providerConfigKey: input.providerConfigKey,
+        connectionId: input.connectionId,
+        scope: "user",
+        userId: "user-1",
+      })).resolves.toEqual({ handled: true });
+    });
+
+    // red-first-pin: saves the instance for app scope
+    it("saves the instance for app scope", async () => {
+      const { provider, store } = setup();
+      await expect(provider.materialize({ ...input, scope: "app" })).resolves.toEqual({ handled: true });
+      expect(store.wordpress.instances).toMatchObject([{ connectionId: input.connectionId }]);
+    });
+
+    // red-first-pin: saves the instance when scope is omitted
+    it("saves the instance when scope is omitted", async () => {
+      const { provider, store } = setup();
+      await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
+      expect(store.wordpress.instances).toMatchObject([{ connectionId: input.connectionId }]);
     });
 
     it("saves the instance before evicting the trimmed site's caches", async () => {
