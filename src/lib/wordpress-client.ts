@@ -975,8 +975,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
-    // over-fix). This function is the host materializer the generic
-    // `/api/nango/connections/save` route invokes DURING
+    // over-fix). The WordPress materializer calls this function while the
+    // generic `/api/nango/connections/save` route runs
     // `handleNangoConnectionSaveRequest`, BEFORE that route's own POST-save
     // `registerSavedConnectionIdentity` call registers the REAL session
     // {userId, activeOrganizationId} (and its PRE-save foreign-identity guard

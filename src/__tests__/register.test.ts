@@ -9,8 +9,9 @@
 // settings page / MCP handlers resolve it — and an unbound slot fails LOUD
 // naming the package and the registration step.
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
+import type { WordPressInstanceSettings } from "../lib/wordpress-client";
 import { register } from "../register";
 import {
   getWordPressDeps,
@@ -513,6 +514,110 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
 
     // Probe-safe: building the client + impls resolved NOTHING.
     expect(resolveProviders).not.toHaveBeenCalled();
+  });
+
+  describe("nango-connection-materializer", () => {
+    const input = {
+      connectorKey: "wordpress",
+      providerConfigKey: "cinatra-wordpress",
+      connectionId: "connection-1",
+      siteUrl: "  https://site.example  ",
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    function setup(credentials: { username: string; password: string } | null = {
+      username: "wp-admin", password: "app-pass-1",
+    }) {
+      const store: Record<string, { instances: WordPressInstanceSettings[] }> = {};
+      const write = vi.fn((key: string, value: { instances: WordPressInstanceSettings[] }) => {
+        store[key] = value;
+      });
+      const evict = vi.fn();
+      const fetchMock = vi.fn(async (url: string) => {
+        const route = new URL(url).searchParams.get("rest_route");
+        if (route === "/wp/v2/users/me") return Response.json({ name: "WP Admin" });
+        if (route === "/wp/v2/settings") return Response.json({ title: "Site One" });
+        throw new Error(`Unexpected WordPress route: ${route}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const { registerProvider, resolveProviders } = activateCapturing({
+        "@cinatra-ai/host:connector-config": {
+          read: (key: string, fallback: unknown) => store[key] ?? fallback,
+          write,
+        },
+        "nango-system": {
+          getNangoCredentials: async () => credentials,
+          getNangoConnection: async () => null,
+        },
+        "@cinatra-ai/host:wordpress-mcp": { devInvalidateProbeCache: evict },
+      });
+      const provider = registeredImpl(registerProvider, "nango-connection-materializer") as {
+        materialize(connection: typeof input): Promise<{ handled: boolean }>;
+      };
+      return { provider, resolveProviders, store, write, evict, fetchMock };
+    }
+
+    it("registers the WordPress provider without resolving services at activation", () => {
+      const { provider, resolveProviders } = setup();
+      expect(provider.materialize).toBeTypeOf("function");
+      expect(resolveProviders).not.toHaveBeenCalled();
+    });
+
+    it("saves the instance before evicting the trimmed site's caches", async () => {
+      const { provider, store, write, evict } = setup();
+      await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
+      expect(store.wordpress.instances).toMatchObject([{
+        siteUrl: "https://site.example",
+        providerConfigKey: input.providerConfigKey,
+        connectionId: input.connectionId,
+        name: "Site One",
+      }]);
+      expect(evict).toHaveBeenCalledTimes(1);
+      expect(evict).toHaveBeenCalledWith("https://site.example");
+      expect(write.mock.invocationCallOrder[0]).toBeLessThan(evict.mock.invocationCallOrder[0]);
+    });
+
+    it("ignores other connectors without resolving services or sending requests", async () => {
+      const { provider, resolveProviders, fetchMock } = setup();
+      await expect(provider.materialize({ ...input, connectorKey: "linkedin" })).resolves.toEqual({ handled: false });
+      expect(resolveProviders).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a blank site address without writing or evicting", async () => {
+      const { provider, write, evict } = setup();
+      await expect(provider.materialize({ ...input, siteUrl: "   " })).rejects.toThrow(
+        new Error("Enter the WordPress site domain before connecting with Nango."),
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(evict).not.toHaveBeenCalled();
+    });
+
+    it("propagates a failed credential lookup without writing or evicting", async () => {
+      const { provider, write, evict } = setup(null);
+      await expect(provider.materialize(input)).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
+      expect(write).not.toHaveBeenCalled();
+      expect(evict).not.toHaveBeenCalled();
+    });
+
+    it("updates the same row when both handlers save a new connection", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const { provider, store } = setup();
+      await provider.materialize(input);
+      const { id, createdAt } = store.wordpress.instances[0];
+      expect(id).toBeTruthy();
+      expect(createdAt).toBe(new Date().toISOString());
+
+      vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toHaveLength(1);
+      expect(store.wordpress.instances[0]).toMatchObject({ id, createdAt, updatedAt: new Date().toISOString() });
+    });
   });
 
   it("the registered client provider serves calls through the published capabilities (connector-config-backed read)", () => {
