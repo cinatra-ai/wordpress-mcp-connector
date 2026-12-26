@@ -14,6 +14,8 @@
 //     its 201/409-success + 404-idempotent-delete semantics;
 //   - the local-dev unvalidated persist keeps its loopback hard-gate.
 
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Buffer } from "node:buffer";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,6 +105,7 @@ function jsonResponse(body: unknown, init: { status?: number; headers?: Record<s
   });
 }
 
+const realFetch = globalThis.fetch;
 const fetchMock = vi.fn();
 
 beforeEach(() => {
@@ -606,5 +609,242 @@ describe("installCatalogPluginRemote — REST-403-is-the-authority, no escalatio
       status: 201,
       plugin: "enable-abilities-for-mcp/enable-abilities-for-mcp.php",
     });
+  });
+});
+
+// cinatra#4893: what is known after a file was sent. A person is told from this whether the file is on the site, so a
+// lost or unclear answer must never read as a refusal.
+describe("sendWordPressMedia", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const files: [string, string, Uint8Array][] = [
+    ["image/png", "png", png],
+    ["image/jpeg", "jpg", new Uint8Array([0xff, 0xd8, 0xff])],
+    ["image/gif", "gif", Buffer.from("GIF87a")],
+    ["image/webp", "webp", Buffer.from("RIFF\x24\0\0\0WEBP")],
+  ];
+  const setup = (over: { gate?: ReturnType<typeof buildGate>; config?: Record<string, unknown> } = {}) => {
+    const nango = buildNango();
+    const built = buildCtx({
+      "@cinatra-ai/host:connector-config": buildConfigStore({ wordpress: { instances: [INSTANCE], ...over.config } }).impl,
+      "nango-system": nango,
+      "@cinatra-ai/host:instance-connection-gate": over.gate ?? buildGate(),
+    });
+    const client = createWordPressClient(built.ctx);
+    return { ...built, nango, send: (title = "A lighthouse", instance = INSTANCE, mimeType = "image/png", bytes: Uint8Array = png) =>
+      client.sendWordPressMedia({ instance, bytes, mimeType, title }) };
+  };
+  const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+    fetchMock.mockResolvedValueOnce(jsonResponse(body, { status, headers }));
+
+  it("sends the bytes once to the media library of the site and answers the new media item", async () => {
+    answer(201, { id: 41, source_url: "https://site.example/a.png" });
+    await expect(setup().send()).resolves.toEqual({ state: "done", mediaId: 41, sourceUrl: "https://site.example/a.png" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).origin).toBe("https://site.example");
+    expect(new URL(url).searchParams.get("rest_route")).toBe("/wp/v2/media");
+    expect(init).toMatchObject({ method: "POST", redirect: "manual",
+      headers: { "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="a-lighthouse.png"' } });
+    expect(new Uint8Array(init.body as Buffer)).toEqual(png);
+  });
+
+  it("answers a media item without an address, and names a file without a title", async () => {
+    answer(200, { id: 41, source_url: 5 });
+    await expect(setup().send("***")).resolves.toEqual({ state: "done", mediaId: 41 });
+    expect((fetchMock.mock.calls[0] as [string, RequestInit])[1].headers).toMatchObject({
+      "Content-Disposition": 'attachment; filename="image.png"' });
+  });
+
+  it.each([400, 401, 403, 404, 405, 406, 410, 411, 413, 414, 415, 422, 429, 431, 451])("answers refused on status %d", async (status) => {
+    answer(status, { message: "Sorry, you are not allowed." });
+    await expect(setup().send()).resolves.toEqual({
+      state: "refused", reason: `The site answered with status ${status}: Sorry, you are not allowed.` });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["<html>", '{"message": "Sorry'])("answers refused on status 403 with incomplete or invalid JSON (%s)", async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
+    await expect(setup().send()).resolves.toEqual({ state: "refused", reason: "The site answered with status 403." });
+  });
+
+  it("keeps the site's answer when capture deletes response fields in place", async () => {
+    const { send, capture } = setup({ config: { loggingEnabled: true } });
+    const redacted: number[] = [];
+    type Entry = { kind: string; body: { status: number; body: Record<string, unknown> } };
+    capture.mockImplementation(async (_channel?: string, entry?: Entry) => {
+      if (entry?.kind !== "response") return;
+      const { status, body } = entry.body;
+      delete body.id;
+      delete body.source_url;
+      delete body.message;
+      redacted.push(status);
+    });
+    answer(201, { id: 41, source_url: "https://site.example/a.png" });
+    await expect(send()).resolves.toEqual({ state: "done", mediaId: 41, sourceUrl: "https://site.example/a.png" });
+    answer(403, { message: "Denied." });
+    await expect(send()).resolves.toEqual({ state: "refused", reason: "The site answered with status 403: Denied." });
+    expect(redacted).toEqual([201, 403]);
+  });
+
+  it.each(["image/avif", "image/svg+xml", ""])("refuses type '%s' before checking credentials", async (type) => {
+    const gate = buildGate();
+    await expect(setup({ gate }).send(undefined, undefined, type)).resolves.toEqual({
+      state: "refused", reason: expect.stringContaining(type || "(empty)"),
+    });
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  const mismatches: [string, string, Uint8Array][] = files.flatMap(([type]) =>
+    files.filter(([other]) => other !== type).map(([other, , bytes]): [string, string, Uint8Array] =>
+      [type, other, bytes]),
+  );
+  it.each<[string, string, Uint8Array]>([
+    ...mismatches,
+    ["image/png", "text", Buffer.from("hello")],
+    ["image/png", "an empty file", new Uint8Array()],
+    ["image/png", "a truncated signature", png.slice(0, -1)],
+    ["image/webp", "WAV", Buffer.from("RIFF\x24\0\0\0WAVE")],
+  ])("refuses %s with bytes from %s before reading credentials or logging", async (type, _source, bytes) => {
+    const gate = buildGate();
+    const { send, capture, nango } = setup({ gate, config: { loggingEnabled: true } });
+    await expect(send("Photo", INSTANCE, type, bytes)).resolves.toEqual({
+      state: "refused", reason: `The file's first bytes do not match ${type}.`,
+    });
+    expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();
+    expect(nango.getNangoCredentials).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("also accepts GIF89a", async () => {
+    answer(201, { id: 41 });
+    await expect(setup().send("Photo", INSTANCE, "image/gif", Buffer.from("GIF89a"))).resolves.toEqual({
+      state: "done", mediaId: 41,
+    });
+  });
+
+  it.each(files)("names a %s file with the .%s ending", async (type, extension, bytes) => {
+    answer(201, { id: 41 });
+    await expect(setup().send("Photo", INSTANCE, type, bytes)).resolves.toEqual({ state: "done", mediaId: 41 });
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "Content-Disposition": `attachment; filename="photo.${extension}"`,
+    });
+  });
+
+  it("answers refused, and sends nothing, when the connection may not be used", async () => {
+    const gate = buildGate({ enforceInstanceConnectionUse: vi.fn(async () => { throw new Error("denied"); }) });
+    await expect(setup({ gate }).send()).resolves.toEqual({ state: "refused", reason: "denied" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => unknown]>([
+    ["no prototype", () => Object.create(null)],
+    ["a throwing conversion", () => ({ toString() { throw new Error(); } })],
+    ["a throwing message", () => Object.defineProperty(new Error(), "message", { get() { throw new Error(); } })],
+    ["a numeric message", () => Object.assign(new Error(), { message: 42 })],
+    ["a blank message", () => new Error("  ")],
+  ])("keeps the outcome when a rejection has %s", async (_name, rejection) => {
+    const gate = buildGate({ enforceInstanceConnectionUse: vi.fn().mockRejectedValue(rejection()) });
+    await expect(setup({ gate }).send()).resolves.toEqual({ state: "refused", reason: expect.stringMatching(/\S/) });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockRejectedValueOnce(rejection());
+    await expect(setup().send()).resolves.toEqual({ state: "not-known", reason: expect.stringMatching(/\S/) });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // Changing MEDIA_TIMEOUT_MS or omitting the timeoutMs option shifts the abort.
+  it("answers not-known at 120 seconds when fetch waits for its signal", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    try {
+      fetchMock.mockImplementationOnce((_url, { signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }));
+      const settled = vi.fn();
+      const pending = setup().send().then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith({ state: "not-known", reason: expect.stringContaining("120000ms") });
+      await pending;
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([301, 302, 303, 307, 308])("answers not-known on a redirect with status %d, and does not follow it", async (status) => {
+    answer(status, {}, { Location: "https://site.example/missing" });
+    await expect(setup().send()).resolves.toEqual({
+      state: "not-known", reason: `The site answered with a redirect (status ${status}), which was not followed.` });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers not-known when a real site takes the file and redirects to a page that is missing", async () => {
+    const seen: string[] = [];
+    const site = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      req.resume().on("end", () => {
+        if (req.method === "POST") res.writeHead(303, { Location: "/missing" }).end();
+        else res.writeHead(404, { "Content-Type": "application/json" }).end('{"message":"No such page."}');
+      });
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const siteUrl = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+      fetchMock.mockImplementation(realFetch);
+      await expect(setup().send("A lighthouse", { ...INSTANCE, siteUrl })).resolves.toMatchObject({ state: "not-known" });
+      expect(seen).toEqual([expect.stringMatching(/^POST /)]);
+    } finally {
+      site.close();
+    }
+  });
+
+  it.each<[string, () => void]>([
+    ["no answer came", () => fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))],
+    ["the answer timed out", () => fetchMock.mockRejectedValueOnce(new DOMException("late", "TimeoutError"))],
+    ["the wait for the request ended (408)", () => answer(408, {})],
+    ["a status is not in the list of refusals (409)", () => answer(409, { message: "conflict" })],
+    ["a proxy closed the request (499)", () => answer(499, {})],
+    ["the site failed (500), also when it names an item", () => answer(500, { id: 41 })],
+    ["a proxy gave up (504)", () => answer(504, {})],
+    ["the site only took the request (202)", () => answer(202, { id: 41 })],
+    ["the answer is not JSON", () => fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 201 }))],
+    ["the answer breaks off", () => fetchMock.mockResolvedValueOnce(new Response('{"id": 4', { status: 201 }))],
+    ["the answer is empty", () => fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }))],
+    ["the answer is a list", () => answer(200, [{ id: 41 }])],
+    ["the answer names no id", () => answer(201, { source_url: "x" })],
+    ["the id is a text", () => answer(201, { id: "41" })],
+    ["the id is zero", () => answer(201, { id: 0 })],
+    ["the id is no whole number", () => answer(201, { id: 4.5 })],
+  ])("answers not-known when %s", async (_name, arrange) => {
+    arrange();
+    await expect(setup().send()).resolves.toEqual({ state: "not-known", reason: expect.stringMatching(/\S/) });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    ["never settles", () => new Promise<void>(() => {})],
+    ["throws", () => { throw new Error("log down"); }],
+    ["rejects", () => Promise.reject(new Error("log down"))],
+  ])("returns the site's answer when capture %s for both entries", async (_name, capture) => {
+    const logged = setup({ config: { loggingEnabled: true } });
+    logged.capture.mockImplementation(capture);
+    answer(201, { id: 41 });
+    await expect(logged.send()).resolves.toEqual({ state: "done", mediaId: 41 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logged.capture).toHaveBeenCalledTimes(2);
+    expect(logged.capture).toHaveBeenNthCalledWith(1, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "request" }));
+    expect(logged.capture).toHaveBeenNthCalledWith(2, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "response" }));
+    expect(JSON.stringify(logged.capture.mock.calls)).not.toMatch(/app-pass-1|Basic /);
   });
 });
