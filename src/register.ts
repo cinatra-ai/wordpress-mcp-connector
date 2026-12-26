@@ -56,6 +56,17 @@ import type { HostConnectorInstanceInvokerService } from "@cinatra-ai/sdk-extens
 
 const PACKAGE_NAME = "@cinatra-ai/wordpress-mcp-connector";
 
+type NangoConnectionMaterializer = {
+  materialize(input: {
+    connectorKey: string;
+    providerConfigKey: string;
+    connectionId: string;
+    siteUrl?: string;
+    scope?: "app" | "user";
+    userId?: string;
+  }): Promise<{ handled: boolean }>;
+};
+
 // Local STRUCTURAL shapes of the per-concern host services this connector
 // adapts into its deps slot.
 type HostMcpPaginationShape = {
@@ -66,6 +77,7 @@ type HostContentEditorDispatchShape = {
   dispatch: WordPressConnectorDeps["dispatchContentEditor"];
 };
 type HostWordPressMcpShape = {
+  devInvalidateProbeCache(siteUrl: string): void;
   listInstances: WordPressConnectorDeps["listMcpInstances"];
   probeAdapter: WordPressConnectorDeps["probeMcpAdapter"];
   resolveServerUrl: WordPressConnectorDeps["resolveMcpServerUrl"];
@@ -474,9 +486,8 @@ function buildWidgetAuthProvider(ctx: ExtensionHostContext): WordPressWidgetAuth
 // mcp-adapter probes / endpoint resolution / url-policy
 // (`@/lib/wordpress-mcp-connection` — not this slice), the actor-scoped
 // `listAuthorizedInstances` + write authority (authz stays core, #975), and
-// the dev-MODE guard on the `dev*` members (`assertDevSetupHostOnly` is
-// host-side defense-in-depth; the client's dev persist keeps its intrinsic
-// loopback hard-gate).
+// the dev-mode guard on dev setup writes. The host exposes
+// devInvalidateProbeCache without that guard for credential changes.
 
 /** The wordpress-content instance-row input (structural mirror of the SDK
  * `WordPressInstanceRowShape` — row timestamps OPTIONAL for skew). */
@@ -606,5 +617,32 @@ export function register(ctx: ExtensionHostContext): void {
   ctx.capabilities.registerProvider("@cinatra-ai/host:wordpress-mcp", {
     packageName: PACKAGE_NAME,
     impl: buildWordPressInstanceAdminProvider(wordpressClient),
+  });
+
+  // cinatra#4520: the core change that moves this connector's pin removes
+  // core's WordPress handler. While both run, the second save matches the
+  // connectionId and updates the same instance row without creating another.
+  const materializer: NangoConnectionMaterializer = {
+    async materialize(input) {
+      if (input.connectorKey !== "wordpress") return { handled: false };
+      // The gateway keeps personal connections with their user.
+      if (input.scope === "user") return { handled: true };
+      const siteUrl = input.siteUrl?.trim();
+      if (!siteUrl) {
+        throw new Error("Enter the WordPress site domain before connecting with Nango.");
+      }
+      await wordpressClient.saveWordPressInstanceFromNangoConnection({
+        siteUrl,
+        providerConfigKey: input.providerConfigKey,
+        connectionId: input.connectionId,
+      });
+      // Evict both probe verdicts and catalog snapshots for the new credential.
+      hostService<HostWordPressMcpShape>(ctx, "@cinatra-ai/host:wordpress-mcp").devInvalidateProbeCache(siteUrl);
+      return { handled: true };
+    },
+  };
+  ctx.capabilities.registerProvider("nango-connection-materializer", {
+    packageName: PACKAGE_NAME,
+    impl: materializer,
   });
 }

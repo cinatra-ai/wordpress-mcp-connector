@@ -289,7 +289,7 @@ export type WordPressClient = {
     siteUrl: string;
     username: string;
     applicationPassword: string;
-  }): Promise<{ siteUrl: string; detectedSiteTitle?: string; detectedUserName?: string }>;
+  }): Promise<{ siteUrl: string; detectedSiteTitle?: string; siteTitleUnread?: boolean; detectedUserName?: string }>;
   saveWordPressInstance(input: {
     id?: string;
     siteUrl: string;
@@ -753,12 +753,21 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       throw new Error(settingsPayload?.message || settingsPayload?.error?.message || "Unable to retrieve the WordPress site title.");
     }
 
+    const title = typeof settingsPayload?.title === "string" ? settingsPayload.title.trim() : undefined;
     return {
       siteUrl,
-      detectedSiteTitle:
-        typeof settingsPayload?.title === "string" && settingsPayload.title.trim() ? settingsPayload.title.trim() : undefined,
+      detectedSiteTitle: title || undefined,
+      ...(title === undefined ? { siteTitleUnread: true } : {}),
       detectedUserName: typeof userPayload?.name === "string" && userPayload.name.trim() ? userPayload.name.trim() : undefined,
     };
+  }
+
+  function instanceName(
+    validated: Awaited<ReturnType<typeof validateWordPressInstanceConnection>>,
+    existing: WordPressInstanceSettings | null | undefined,
+  ) {
+    if (validated.siteTitleUnread && existing?.siteUrl === validated.siteUrl) return existing.name;
+    return validated.detectedSiteTitle || validated.siteUrl;
   }
 
   async function saveWordPressInstance(input: {
@@ -816,7 +825,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const nextRunBy = suppliedBinding?.runBy ?? existing?.runBy;
     const nextInstance: WordPressInstanceSettings = {
       id: instanceId,
-      name: validated.detectedSiteTitle || validated.siteUrl,
+      name: instanceName(validated, existing),
       siteUrl: validated.siteUrl,
       username: input.username.trim(),
       applicationPassword,
@@ -975,8 +984,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
-    // over-fix). This function is the host materializer the generic
-    // `/api/nango/connections/save` route invokes DURING
+    // over-fix). The WordPress materializer calls this function while the
+    // generic `/api/nango/connections/save` route runs
     // `handleNangoConnectionSaveRequest`, BEFORE that route's own POST-save
     // `registerSavedConnectionIdentity` call registers the REAL session
     // {userId, activeOrganizationId} (and its PRE-save foreign-identity guard
@@ -1005,7 +1014,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const timestamp = new Date().toISOString();
     const nextInstance: WordPressInstanceSettings = {
       id: existing?.id ?? randomUUID(),
-      name: validated.detectedSiteTitle || validated.siteUrl,
+      name: instanceName(validated, existing),
       siteUrl: validated.siteUrl,
       username: credentials.username,
       applicationPassword: credentials.password,
