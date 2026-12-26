@@ -289,7 +289,7 @@ export type WordPressClient = {
     siteUrl: string;
     username: string;
     applicationPassword: string;
-  }): Promise<{ siteUrl: string; detectedSiteTitle?: string; siteTitleUnread?: boolean; detectedUserName?: string }>;
+  }): Promise<{ siteUrl: string; detectedSiteTitle?: string; detectedUserName?: string }>;
   saveWordPressInstance(input: {
     id?: string;
     siteUrl: string;
@@ -753,21 +753,12 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       throw new Error(settingsPayload?.message || settingsPayload?.error?.message || "Unable to retrieve the WordPress site title.");
     }
 
-    const title = typeof settingsPayload?.title === "string" ? settingsPayload.title.trim() : undefined;
     return {
       siteUrl,
-      detectedSiteTitle: title || undefined,
-      ...(title === undefined ? { siteTitleUnread: true } : {}),
+      detectedSiteTitle:
+        typeof settingsPayload?.title === "string" && settingsPayload.title.trim() ? settingsPayload.title.trim() : undefined,
       detectedUserName: typeof userPayload?.name === "string" && userPayload.name.trim() ? userPayload.name.trim() : undefined,
     };
-  }
-
-  function instanceName(
-    validated: Awaited<ReturnType<typeof validateWordPressInstanceConnection>>,
-    existing: WordPressInstanceSettings | null | undefined,
-  ) {
-    if (validated.siteTitleUnread && existing?.siteUrl === validated.siteUrl) return existing.name;
-    return validated.detectedSiteTitle || validated.siteUrl;
   }
 
   async function saveWordPressInstance(input: {
@@ -825,7 +816,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const nextRunBy = suppliedBinding?.runBy ?? existing?.runBy;
     const nextInstance: WordPressInstanceSettings = {
       id: instanceId,
-      name: instanceName(validated, existing),
+      name: validated.detectedSiteTitle || validated.siteUrl,
       siteUrl: validated.siteUrl,
       username: input.username.trim(),
       applicationPassword,
@@ -1014,7 +1005,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const timestamp = new Date().toISOString();
     const nextInstance: WordPressInstanceSettings = {
       id: existing?.id ?? randomUUID(),
-      name: instanceName(validated, existing),
+      name: validated.detectedSiteTitle || validated.siteUrl,
       siteUrl: validated.siteUrl,
       username: credentials.username,
       applicationPassword: credentials.password,

@@ -287,27 +287,6 @@ describe("readWordPressPostStatus / deleteWordPressPost — page-aware routing",
   });
 });
 
-describe("saveWordPressInstance", () => {
-  it("keeps the stored name on edit when the settings title is not a string", async () => {
-    const config = buildConfigStore({ wordpress: { instances: [INSTANCE] } });
-    const { ctx } = buildCtx({
-      "@cinatra-ai/host:connector-config": config.impl,
-      "nango-system": buildNango(),
-    });
-    const client = createWordPressClient(ctx);
-    fetchMock
-      .mockResolvedValueOnce(jsonResponse({}))
-      .mockResolvedValueOnce(jsonResponse({ title: null }));
-
-    await client.saveWordPressInstance({
-      id: INSTANCE.id,
-      siteUrl: INSTANCE.siteUrl,
-      username: INSTANCE.username,
-    });
-    expect(client.readWordPressInstanceById(INSTANCE.id)?.name).toBe(INSTANCE.name);
-  });
-});
-
 describe("saveWordPressInstanceFromNangoConnection — the UNGATED materializer path", () => {
   it("never calls the use-gate (route machinery owns authorization) and preserves existing bindings", async () => {
     const existing = { ...INSTANCE, blogConnectorId: "site-connector-a" };

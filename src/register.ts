@@ -625,8 +625,6 @@ export function register(ctx: ExtensionHostContext): void {
   const materializer: NangoConnectionMaterializer = {
     async materialize(input) {
       if (input.connectorKey !== "wordpress") return { handled: false };
-      // The gateway keeps personal connections with their user.
-      if (input.scope === "user") return { handled: true };
       const siteUrl = input.siteUrl?.trim();
       if (!siteUrl) {
         throw new Error("Enter the WordPress site domain before connecting with Nango.");
