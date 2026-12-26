@@ -309,6 +309,62 @@ describe("saveWordPressInstance", () => {
 });
 
 describe("saveWordPressInstanceFromNangoConnection — the UNGATED materializer path", () => {
+  const connection = {
+    siteUrl: "https://site.example/",
+    providerConfigKey: INSTANCE.providerConfigKey,
+    connectionId: "connection-2",
+  };
+
+  function setupSave(instances: Array<Partial<typeof INSTANCE>>) {
+    const config = buildConfigStore({ wordpress: { instances } });
+    const write = vi.spyOn(config.impl, "write");
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": config.impl,
+      "nango-system": buildNango(),
+    });
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ name: "WP Admin" }))
+      .mockResolvedValueOnce(jsonResponse({ title: "Site One" }));
+    return { client: createWordPressClient(ctx), write, store: config.store };
+  }
+
+  // red-first-pin: keeps the connection binding when another organization reconnects
+  it("keeps the connection binding when another organization reconnects", async () => {
+    const { client, store } = setupSave([INSTANCE]);
+    await client.saveWordPressInstanceFromNangoConnection({
+      ...connection, connectionId: INSTANCE.connectionId, orgId: "org-2", runBy: "user-2",
+    });
+    expect(store.wordpress).toMatchObject({
+      instances: [{ id: INSTANCE.id, orgId: "org-1", runBy: "user-1" }],
+    });
+  });
+
+  it("retains the site binding when a new connection replaces the same normalized URL", async () => {
+    const { client, store } = setupSave([INSTANCE]);
+    await client.saveWordPressInstanceFromNangoConnection({
+      ...connection, orgId: "org-2", runBy: "user-2",
+    });
+    expect(store.wordpress).toMatchObject({
+      instances: [{ connectionId: connection.connectionId, orgId: "org-1", runBy: "user-1" }],
+    });
+  });
+
+  it("refuses a direct Nango save without a binding", async () => {
+    const { client, write } = setupSave([]);
+    await expect(client.saveWordPressInstanceFromNangoConnection(connection)).rejects.toThrow(
+      new Error("Choose an organization before you connect a WordPress site."),
+    );
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("declines complementary partial bindings from the stored row and the session", async () => {
+    const { client, write } = setupSave([{ ...INSTANCE, runBy: undefined }]);
+    await expect(client.saveWordPressInstanceFromNangoConnection({
+      ...connection, connectionId: INSTANCE.connectionId, runBy: "user-2",
+    })).rejects.toThrow(new Error("Choose an organization before you connect a WordPress site."));
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("never calls the use-gate (route machinery owns authorization) and preserves existing bindings", async () => {
     const existing = { ...INSTANCE, blogConnectorId: "site-connector-a" };
     const config = buildConfigStore({ wordpress: { instances: [existing] } });

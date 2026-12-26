@@ -631,10 +631,14 @@ export function register(ctx: ExtensionHostContext): void {
       if (!siteUrl) {
         throw new Error("Enter the WordPress site domain before connecting with Nango.");
       }
+      const actor = await ctx.authSession.getActor();
+      const orgId = actor?.organizationId?.trim();
+      const runBy = actor?.userId?.trim();
       await wordpressClient.saveWordPressInstanceFromNangoConnection({
         siteUrl,
         providerConfigKey: input.providerConfigKey,
         connectionId: input.connectionId,
+        ...(orgId && runBy ? { orgId, runBy } : {}),
       });
       // Evict both probe verdicts and catalog snapshots for the new credential.
       hostService<HostWordPressMcpShape>(ctx, "@cinatra-ai/host:wordpress-mcp").devInvalidateProbeCache(siteUrl);
