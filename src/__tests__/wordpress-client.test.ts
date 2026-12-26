@@ -287,6 +287,28 @@ describe("readWordPressPostStatus / deleteWordPressPost — page-aware routing",
   });
 });
 
+describe("saveWordPressInstance", () => {
+  // red-first-pin: uses the site address as the stored name on edit when the settings title is null
+  it("uses the site address as the stored name on edit when the settings title is null", async () => {
+    const config = buildConfigStore({ wordpress: { instances: [INSTANCE] } });
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": config.impl,
+      "nango-system": buildNango(),
+    });
+    const client = createWordPressClient(ctx);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ title: null }));
+
+    await client.saveWordPressInstance({
+      id: INSTANCE.id,
+      siteUrl: INSTANCE.siteUrl,
+      username: INSTANCE.username,
+    });
+    expect(client.readWordPressInstanceById(INSTANCE.id)?.name).toBe(INSTANCE.siteUrl);
+  });
+});
+
 describe("saveWordPressInstanceFromNangoConnection — the UNGATED materializer path", () => {
   // red-first-pin: neither preserves nor adopts runBy without orgId
   it("neither preserves nor adopts runBy without orgId", async () => {
