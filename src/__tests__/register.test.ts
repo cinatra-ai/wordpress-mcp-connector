@@ -538,10 +538,11 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       });
       const evict = vi.fn();
       const getNangoCredentials = vi.fn(async () => credentials);
+      const settingsResponse = vi.fn(() => Response.json({ title: "Site One" }));
       const fetchMock = vi.fn(async (url: string) => {
         const route = new URL(url).searchParams.get("rest_route");
         if (route === "/wp/v2/users/me") return Response.json({ name: "WP Admin" });
-        if (route === "/wp/v2/settings") return Response.json({ title: "Site One" });
+        if (route === "/wp/v2/settings") return settingsResponse();
         throw new Error(`Unexpected WordPress route: ${route}`);
       });
       vi.stubGlobal("fetch", fetchMock);
@@ -563,7 +564,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
           userId?: string;
         }): Promise<{ handled: boolean }>;
       };
-      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials };
+      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials, settingsResponse };
     }
 
     it("registers the WordPress provider without resolving services at activation", () => {
@@ -605,6 +606,40 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       const { provider, store } = setup();
       await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
       expect(store.wordpress.instances).toMatchObject([{ connectionId: input.connectionId }]);
+    });
+
+    it("keeps the stored name when settings return HTML on reconnect", async () => {
+      const { provider, store, settingsResponse } = setup();
+      await provider.materialize(input);
+      settingsResponse.mockReturnValueOnce(new Response("<html></html>"));
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([{ name: "Site One" }]);
+    });
+
+    // red-first-pin: uses the site URL when the title is empty on reconnect
+    it("uses the site URL when the title is empty on reconnect", async () => {
+      const { provider, store, settingsResponse } = setup();
+      await provider.materialize(input);
+      settingsResponse.mockReturnValueOnce(Response.json({ title: "" }));
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([{ name: "https://site.example" }]);
+    });
+
+    // red-first-pin: uses the site URL when the first settings response has no body
+    it("uses the site URL when the first settings response has no body", async () => {
+      const { provider, store, settingsResponse } = setup();
+      settingsResponse.mockReturnValueOnce(new Response(null));
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([{ name: "https://site.example" }]);
+    });
+
+    // red-first-pin: uses the new site URL when settings omit the title after a URL change
+    it("uses the new site URL when settings omit the title after a URL change", async () => {
+      const { provider, store, settingsResponse } = setup();
+      await provider.materialize(input);
+      settingsResponse.mockReturnValueOnce(Response.json({}));
+      await provider.materialize({ ...input, siteUrl: "https://other.example" });
+      expect(store.wordpress.instances).toMatchObject([{ name: "https://other.example" }]);
     });
 
     it("saves the instance before evicting the trimmed site's caches", async () => {
