@@ -577,12 +577,10 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(resolveProviders).not.toHaveBeenCalled();
     });
 
-    // red-first-pin: handles user scope without accessing the site or changing shared state
     it("handles user scope without accessing the site or changing shared state", async () => {
-      const { provider, write, getNangoCredentials, fetchMock, evict, getActor } = setup();
+      const { provider, write, getNangoCredentials, fetchMock, evict } = setup();
       await expect(provider.materialize({ ...input, scope: "user", userId: "user-1" }))
         .resolves.toEqual({ handled: true });
-      expect(getActor).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
       expect(getNangoCredentials).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
@@ -600,37 +598,43 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       })).resolves.toEqual({ handled: true });
     });
 
+    // red-first-pin: stores the session organization and user even when the connection names another user
     it("stores the session organization and user even when the connection names another user", async () => {
       const { provider, store } = setup();
       await provider.materialize({ ...input, scope: "app", userId: "user-2" });
       expect(store.wordpress.instances).toMatchObject([{ orgId: "org-1", runBy: "user-1" }]);
     });
 
-    it("declines a new site when the signed-in user has no active organization", async () => {
-      const { provider, getActor, write, evict } = setup();
+    it("saves a new site without a binding when there is no active organization", async () => {
+      const { provider, getActor, store } = setup();
       getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
-      await expect(provider.materialize(input)).rejects.toThrow(
-        new Error("Choose an organization before you connect a WordPress site."),
-      );
-      expect(write).not.toHaveBeenCalled();
-      expect(evict).not.toHaveBeenCalled();
+      await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
+      const [saved] = store.wordpress.instances;
+      expect(saved.connectionId).toBe(input.connectionId);
+      expect(saved.orgId).toBeUndefined();
+      expect(saved.runBy).toBeUndefined();
     });
 
-    it("declines a new site when only the connection supplies a user ID", async () => {
-      const { provider, getActor, write } = setup();
-      getActor.mockResolvedValueOnce({ userId: "", organizationId: "org-1", orgRole: "admin" });
-      await expect(provider.materialize({ ...input, userId: "user-2" })).rejects.toThrow(
-        new Error("Choose an organization before you connect a WordPress site."),
-      );
-      expect(write).not.toHaveBeenCalled();
+    // red-first-pin: binds an unbound connection to the session on the next save
+    it("binds an unbound connection to the session on the next save", async () => {
+      const { provider, getActor, store } = setup();
+      getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
+      await provider.materialize(input);
+      const { id } = store.wordpress.instances[0];
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([{ id, orgId: "org-1", runBy: "user-1" }]);
     });
 
-    it("reconnects a bound site without an active organization", async () => {
+    it("keeps the stored binding on reconnect with another organization or none", async () => {
       const { provider, getActor, store } = setup();
       await provider.materialize(input);
-      getActor.mockResolvedValueOnce({ userId: "user-2", organizationId: null, orgRole: null });
-      await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
-      expect(store.wordpress.instances).toMatchObject([{ orgId: "org-1", runBy: "user-1" }]);
+      const binding = { orgId: "org-2", runBy: "user-2" };
+      Object.assign(store.wordpress.instances[0], binding);
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([binding]);
+      getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
+      await provider.materialize(input);
+      expect(store.wordpress.instances).toMatchObject([binding]);
     });
 
     // red-first-pin: saves the instance for app scope

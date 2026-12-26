@@ -986,17 +986,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const current = getWordPressAPISettings();
     const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
-    // Only a new connection replaces rows by URL. Stored IDs are trimmed on read.
-    const siteUrl = normalizeSiteUrl(input.siteUrl);
-    const replaced = existing ?? current.instances.find(
-      (instance) => instance.siteUrl === siteUrl && instance.orgId && instance.runBy,
-    );
-    const source = replaced?.orgId && replaced.runBy ? replaced : input;
-    const orgId = source.orgId?.trim();
-    const runBy = source.runBy?.trim();
-    if (!orgId || !runBy) {
-      throw new Error("Choose an organization before you connect a WordPress site.");
-    }
+    const binding = existing?.orgId || existing?.runBy ? existing : input;
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1044,8 +1034,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       // drop the operator's site-connector binding and re-route the live site to
       // the generic path.
       blogConnectorId: existing?.blogConnectorId,
-      orgId,
-      runBy,
+      orgId: binding.orgId,
+      runBy: binding.runBy,
     };
 
     writeSettings({

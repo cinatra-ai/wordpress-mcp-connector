@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- WordPress settings now associate new sites with the signed-in user and their active organization.
+- When you have an active organization, saving a new or unbound WordPress connection in settings now links the site to you and that organization.
 
 - The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person. A site title that cannot be read keeps the stored name.
 
