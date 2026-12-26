@@ -651,12 +651,13 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(store.wordpress.instances).toMatchObject([{ connectionId: input.connectionId }]);
     });
 
-    it("keeps the stored name when settings return HTML on reconnect", async () => {
+    // red-first-pin: uses the site URL when settings return HTML on reconnect
+    it("uses the site URL when settings return HTML on reconnect", async () => {
       const { provider, store, settingsResponse } = setup();
       await provider.materialize(input);
       settingsResponse.mockReturnValueOnce(new Response("<html></html>"));
       await provider.materialize(input);
-      expect(store.wordpress.instances).toMatchObject([{ name: "Site One" }]);
+      expect(store.wordpress.instances).toMatchObject([{ name: "https://site.example" }]);
     });
 
     // red-first-pin: uses the site URL when the title is empty on reconnect
