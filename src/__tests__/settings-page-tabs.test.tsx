@@ -237,13 +237,15 @@ describe("WordPressSettingsPage — connector-setup-tabs (#70)", () => {
       clickTab(connectionsTab() as HTMLElement);
     });
 
-    expect(connectionsTab().getAttribute("aria-selected")).toBe("true");
-    expect(setupTab().getAttribute("aria-selected")).toBe("false");
+    await vi.waitFor(() => {
+      expect(connectionsTab().getAttribute("aria-selected")).toBe("true");
+      expect(setupTab().getAttribute("aria-selected")).toBe("false");
 
-    const connectionsPanel = container.querySelector(
-      `#${connectionsTab().getAttribute("aria-controls")}`,
-    )!;
-    expect(connectionsPanel.getAttribute("data-state")).toBe("active");
+      const connectionsPanel = container.querySelector(
+        `#${connectionsTab().getAttribute("aria-controls")}`,
+      )!;
+      expect(connectionsPanel.getAttribute("data-state")).toBe("active");
+    });
   });
 
   it("a11y: keyboard roving-tabindex — ArrowRight from Setup moves focus + selection to Connections", async () => {
@@ -256,7 +258,9 @@ describe("WordPressSettingsPage — connector-setup-tabs (#70)", () => {
     const connectionsTab = () =>
       tabs().find((t) => t.textContent === "Connections")! as HTMLElement;
 
-    setupTab().focus();
+    await act(async () => {
+      setupTab().focus();
+    });
     expect(document.activeElement).toBe(setupTab());
 
     await act(async () => {
@@ -267,12 +271,12 @@ describe("WordPressSettingsPage — connector-setup-tabs (#70)", () => {
           cancelable: true,
         }),
       );
-      // Radix's roving-focus + automatic-activation-on-focus updates land in a
-      // microtask after the keydown dispatch resolves.
-      await Promise.resolve();
+      // Radix moves focus on a timer. React flushes selection when act ends.
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(connectionsTab());
+      });
     });
 
-    expect(document.activeElement).toBe(connectionsTab());
     expect(connectionsTab().getAttribute("aria-selected")).toBe("true");
   });
 
