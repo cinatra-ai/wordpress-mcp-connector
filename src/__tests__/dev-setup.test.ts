@@ -17,6 +17,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
   ensureWordPressAppPasswordReconciled,
   firstWireWordPressInstance,
+  runDevSetup,
   type WordPressDevSetupDeps,
 } from "../dev-setup";
 
@@ -100,6 +101,17 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("runDevSetup", () => {
+  it("points to the connector's development services when the container is stopped", async () => {
+    const { deps } = makeDeps();
+    vi.mocked(deps.helpers.probeDockerContainer).mockReturnValueOnce(false);
+    expect(await runDevSetup({ helpers: deps.helpers } as Parameters<typeof runDevSetup>[0])).toEqual({
+      status: "skipped",
+      reason: "cinatra-wordpress-1 not running (start the development services of the wordpress-mcp-connector folder, see cinatra/dev/README.md there)",
+    });
+  });
 });
 
 describe("ensureWordPressAppPasswordReconciled", () => {

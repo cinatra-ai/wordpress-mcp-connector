@@ -544,7 +544,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   if (!helpers.probeDockerContainer(LOCAL_WORDPRESS.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_WORDPRESS.containerName} not running (run docker compose --profile wordpress up -d)`,
+      reason: `${LOCAL_WORDPRESS.containerName} not running (start the development services of the wordpress-mcp-connector folder, see cinatra/dev/README.md there)`,
     };
   }
   if (!helpers.probeHttp(LOCAL_WORDPRESS.siteUrl + "/")) {

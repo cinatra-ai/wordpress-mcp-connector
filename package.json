@@ -73,6 +73,7 @@
       "wordpress_widget_auth": ["apiKey", "webhookSecret"]
     },
     "devSetup": "./src/dev-setup",
+    "devServices": "./cinatra/dev/services/compose.yml",
     "requestedHostPorts": [
       "authSession",
       "nango",
