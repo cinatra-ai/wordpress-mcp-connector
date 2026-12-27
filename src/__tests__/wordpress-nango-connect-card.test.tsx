@@ -14,27 +14,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type NangoEventHandler = (event: {
-  type: "connect" | "error" | "close";
-  payload?: { providerConfigKey?: string; connectionId?: string; errorMessage?: string };
-}) => void | Promise<void>;
+import { useConnectWindow, type ConnectWindowInput } from "@cinatra-ai/sdk-ui/connect-window";
 
-// vi.mock factories are hoisted above imports, so every value a factory
-// closes over must itself be created inside vi.hoisted (a bare top-level
-// const is not yet initialized when the hoisted factory runs).
-const { toastError, routerPush, routerRefresh, openConnectUI, getCapturedOnEvent } = vi.hoisted(() => {
-  let capturedOnEvent: NangoEventHandler | null = null;
-  return {
-    toastError: vi.fn(),
-    routerPush: vi.fn(),
-    routerRefresh: vi.fn(),
-    getCapturedOnEvent: () => capturedOnEvent,
-    openConnectUI: vi.fn((opts: { onEvent: NangoEventHandler }) => {
-      capturedOnEvent = opts.onEvent;
-      return { setSessionToken: vi.fn(), close: vi.fn() };
-    }),
-  };
-});
+const { toastError, routerPush, routerRefresh } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  routerPush: vi.fn(),
+  routerRefresh: vi.fn(),
+}));
+const connect = { setSessionToken: vi.fn(), close: vi.fn() };
+const open = vi.fn(async (_input: ConnectWindowInput) => connect);
+const windowInput = () => open.mock.calls[0][0];
 
 vi.mock("@cinatra-ai/sdk-ui/toast", () => ({
   toast: {
@@ -50,11 +39,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: routerPush, refresh: routerRefresh }),
 }));
 
-vi.mock("@nangohq/frontend", () => ({
-  default: class {
-    openConnectUI = openConnectUI;
-  },
-}));
+vi.mock("@cinatra-ai/sdk-ui/connect-window", () => ({ useConnectWindow: vi.fn() }));
 
 import { WordPressNangoConnectCard } from "../wordpress-nango-connect-card";
 
@@ -65,6 +50,7 @@ const mountedRoots: Root[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(useConnectWindow).mockReturnValue(open);
   globalThis.fetch = vi.fn(async (url: string) => {
     if (String(url).includes("/api/nango/connect/session")) {
       return {
@@ -95,7 +81,7 @@ async function render(container: HTMLDivElement) {
     root.render(
       <WordPressNangoConnectCard
         connectionServiceReady
-        nangoFrontendConfig={{ apiURL: "https://api.nango.dev" }}
+        nangoFrontendConfig={{ baseURL: "https://connect.example.com", apiURL: "https://api.nango.dev" }}
       />,
     );
   });
@@ -132,6 +118,62 @@ function clickConnect(container: HTMLDivElement) {
   });
 }
 
+describe("WordPressNangoConnectCard connect window", () => {
+  it("passes the settings, applies the session token and saves the connected site", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    await render(container);
+    typeSiteUrl(container, "https://example.com");
+    await clickConnect(container);
+
+    expect(windowInput().settings).toEqual({
+      baseURL: "https://connect.example.com",
+      apiURL: "https://api.nango.dev",
+    });
+    expect(open).toHaveBeenCalledBefore(vi.mocked(fetch));
+    expect(fetch).toHaveBeenCalledWith("/api/nango/connect/session", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ connectorKey: "wordpress" }),
+    }));
+    expect(connect.setSessionToken).toHaveBeenCalledWith("session-token");
+
+    const connection = { providerConfigKey: "wp", connectionId: "conn_1" };
+    await act(async () => { await windowInput().onConnected(connection); });
+    expect(fetch).toHaveBeenCalledWith("/api/nango/connections/save", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ connectorKey: "wordpress", ...connection, siteUrl: "https://example.com" }),
+    }));
+    expect(routerRefresh).toHaveBeenCalledOnce();
+    expect(container.querySelector("input")!.value).toBe("");
+    expect(connect.close).not.toHaveBeenCalled();
+  });
+
+  it("clears pending without saving when the window closes", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    await render(container);
+    typeSiteUrl(container, "https://example.com");
+    await clickConnect(container);
+    expect(container.querySelector("button")!.disabled).toBe(true);
+    act(() => windowInput().onClosed());
+    expect(container.querySelector("button")!.disabled).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(connect.close).not.toHaveBeenCalled();
+  });
+
+  it("offers connection service configuration without a window", async () => {
+    vi.mocked(useConnectWindow).mockReturnValue(null);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    await render(container);
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe("Configure connection service");
+    act(() => button.click());
+    expect(routerPush).toHaveBeenCalledWith("/configuration/environment?tab=connections");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("WordPressNangoConnectCard — flash-code-equivalent error path", () => {
   it("toasts (not banners) on the Nango connect 'error' event — codes-only flash-protocol adjacent, client-state path", async () => {
     const container = document.createElement("div");
@@ -141,12 +183,9 @@ describe("WordPressNangoConnectCard — flash-code-equivalent error path", () =>
     typeSiteUrl(container, "https://example.com");
     await clickConnect(container);
 
-    expect(getCapturedOnEvent()).not.toBeNull();
+    expect(open).toHaveBeenCalledOnce();
     await act(async () => {
-      await getCapturedOnEvent()!({
-        type: "error",
-        payload: { errorMessage: "redirect_uri mismatch" },
-      });
+      windowInput().onError("redirect_uri mismatch");
     });
 
     expect(toastError).toHaveBeenCalledWith("redirect_uri mismatch");
@@ -161,7 +200,7 @@ describe("WordPressNangoConnectCard — flash-code-equivalent error path", () =>
     await clickConnect(container);
 
     await act(async () => {
-      await getCapturedOnEvent()!({ type: "error", payload: {} });
+      windowInput().onError(undefined);
     });
 
     expect(toastError).toHaveBeenCalledWith("Authorization failed.");
@@ -175,7 +214,7 @@ describe("WordPressNangoConnectCard — flash-code-equivalent error path", () =>
     await clickConnect(container);
 
     expect(toastError).toHaveBeenCalledWith("Enter the WordPress site domain first.");
-    expect(openConnectUI).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -189,10 +228,7 @@ describe("WordPressNangoConnectCard — DOM render of the toast state", () => {
     await clickConnect(container);
 
     await act(async () => {
-      await getCapturedOnEvent()!({
-        type: "error",
-        payload: { errorMessage: "Authorization failed." },
-      });
+      windowInput().onError("Authorization failed.");
     });
 
     expect(toastError).toHaveBeenCalledWith("Authorization failed.");
@@ -221,10 +257,7 @@ describe("WordPressNangoConnectCard — DOM render of the toast state", () => {
     await clickConnect(container);
 
     await act(async () => {
-      await getCapturedOnEvent()!({
-        type: "connect",
-        payload: { providerConfigKey: "wordpress", connectionId: "conn_1" },
-      });
+      await windowInput().onConnected({ providerConfigKey: "wordpress", connectionId: "conn_1" });
       await Promise.resolve();
     });
 
