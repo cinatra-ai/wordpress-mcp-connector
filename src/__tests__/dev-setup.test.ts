@@ -17,6 +17,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
   ensureWordPressAppPasswordReconciled,
   firstWireWordPressInstance,
+  LOCAL_WORDPRESS,
   runDevSetup,
   type WordPressDevSetupDeps,
 } from "../dev-setup";
@@ -104,6 +105,68 @@ afterEach(() => {
 });
 
 describe("runDevSetup", () => {
+  async function start(resolveEnvOverrides: (packageName: string) => Record<string, string>) {
+    const t = makeDeps();
+    const { deps, docker } = t;
+    docker.mockReturnValue({ code: 0, out: "test-password" });
+    const resolve = vi.fn(resolveEnvOverrides);
+    const providers: Record<string, unknown> = {
+      "@cinatra-ai/host:connector-config": { resolveEnvOverrides: resolve },
+      "@cinatra-ai/host:wordpress-mcp": deps.wp,
+      "@cinatra-ai/host:wordpress-widget-auth": deps.widgetAuth,
+      "nango-system": { ...deps.nango, isNangoConfigured: () => true },
+    };
+    const mintDevConnectCredential = vi.fn(() => null);
+    const result = await runDevSetup({
+      ...deps,
+      browserBaseUrl: "http://localhost:3000",
+      mintDevConnectCredential,
+      capabilities: { resolveProviders: (id: string) => [{ packageName: "host", impl: providers[id] }] },
+    } as unknown as Parameters<typeof runDevSetup>[0]);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith("@cinatra-ai/wordpress-mcp-connector");
+    return { result, helpers: deps.helpers, docker, save: t.devSaveInstance, mintDevConnectCredential, log: deps.log };
+  }
+
+  it("uses the Compose prefix and HTTP port throughout setup", async () => {
+    const { result, helpers, docker, save, mintDevConnectCredential, log } = await start(() => ({
+      devContainerPrefix: "alternate",
+      devHttpPort: "9180",
+    }));
+    const siteUrl = "http://localhost:9180";
+    expect(result).toMatchObject({ status: "created", siteUrl });
+    expect(helpers.probeDockerContainer).toHaveBeenCalledWith("alternate-1");
+    expect(helpers.probeHttp).toHaveBeenCalledWith(siteUrl + "/");
+    expect(new Set(docker.mock.calls.map(([container]) => container))).toEqual(new Set(["alternate-1"]));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ siteUrl }));
+    expect(mintDevConnectCredential).toHaveBeenCalledWith("wordpress", siteUrl);
+    const calls = [helpers.probeDockerContainer, helpers.probeHttp, docker, save, mintDevConnectCredential, log]
+      .map((fn) => JSON.stringify(vi.mocked(fn).mock.calls)).join("\n");
+    expect(calls).not.toContain(LOCAL_WORDPRESS.containerName);
+    expect(calls).not.toContain(LOCAL_WORDPRESS.siteUrl);
+  });
+
+  it.each(["empty", "throwing"])("uses defaults when the resolver is %s", async (mode) => {
+    const { result, helpers, log } = await start(() => {
+      if (mode === "throwing") throw new Error("private host error");
+      return { devContainerPrefix: "", devHttpPort: "" };
+    });
+    expect(result).toMatchObject({ status: "created", siteUrl: LOCAL_WORDPRESS.siteUrl });
+    expect(helpers.probeDockerContainer).toHaveBeenCalledWith(LOCAL_WORDPRESS.containerName);
+    expect(vi.mocked(log).mock.calls.flat().join("\n")).not.toContain("private host error");
+  });
+
+  it.each(["0", "65536", "1.5", "1e2", "bad"])("skips invalid HTTP port %s before probing", async (devHttpPort) => {
+    const { result, helpers, docker } = await start(() => ({ devHttpPort }));
+    expect(result).toEqual({
+      status: "skipped",
+      reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT",
+    });
+    expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
+    expect(helpers.probeHttp).not.toHaveBeenCalled();
+    expect(docker).not.toHaveBeenCalled();
+  });
+
   it("points to the connector's development services when the container is stopped", async () => {
     const { deps } = makeDeps();
     vi.mocked(deps.helpers.probeDockerContainer).mockReturnValueOnce(false);

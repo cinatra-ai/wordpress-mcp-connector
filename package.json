@@ -144,6 +144,10 @@
       }
     },
     "consumes": [],
+    "envOverrides": {
+      "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX": "settings:devContainerPrefix",
+      "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT": "settings:devHttpPort"
+    },
     "mcpPrimitivePrefixes": ["wordpress_"],
     "connectionKeys": ["wordpress"],
     "uiSurface": "bundled-react"

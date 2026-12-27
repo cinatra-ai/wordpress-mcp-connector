@@ -2,11 +2,11 @@
 // #978 wave W-D) — the WordPress block relocated VERBATIM-in-behavior from the
 // host's `src/lib/dev-auto-setup.ts` behind the `cinatra.devSetup` manifest
 // hook. The host's dev-only shell invokes `runDevSetup(ctx)` idempotently on
-// every dev boot; the docker fixture itself (`docker/wordpress`, entrypoint)
-// stays host-side as the integration harness.
+// every dev boot. The host resolves the same container prefix and HTTP port
+// that Docker Compose reads for the connector's development services.
 //
 // Goal: after a fresh `pnpm dev` (or `cinatra setup dev`) with the local
-// docker WordPress (http://localhost:8080) running, the assistant can
+// docker WordPress (by default http://localhost:8080) running, the assistant can
 // read/write WordPress without ANY manual configuration on either side.
 //
 // Idempotent. Soft-fails (returns a status object) — never throws — so app
@@ -36,8 +36,11 @@ export const LOCAL_WORDPRESS = {
   appPasswordLabel: "cinatra-dev-auto",
 } as const;
 
+type DevSite = { containerName: string; siteUrl: string };
+
 /** The narrow host-service slice this hook consumes (all resolved at run time). */
 export type WordPressDevSetupDeps = {
+  site?: DevSite;
   wp: Pick<
     HostWordPressMcpService,
     "listInstances" | "readInstanceById" | "devSaveInstance" | "devPersistLocalInstanceUnvalidated" | "devInvalidateProbeCache"
@@ -53,8 +56,8 @@ export type WordPressDevSetupDeps = {
  * a FIXED-label error on a non-zero exit — never the raw output/argv (the
  * command line can embed credential material).
  */
-function wpCli(helpers: ExtensionDevSetupHelpers, args: string[]): string {
-  const r = helpers.dockerExecCapture(LOCAL_WORDPRESS.containerName, ["wp", ...args, "--allow-root"]);
+function wpCli(helpers: ExtensionDevSetupHelpers, site: DevSite, args: string[]): string {
+  const r = helpers.dockerExecCapture(site.containerName, ["wp", ...args, "--allow-root"]);
   if (r.code !== 0) {
     throw new Error(`wp ${args[0] ?? ""} failed (exit ${r.code})`);
   }
@@ -105,9 +108,9 @@ export async function probeWordPressAuth(
 }
 
 /** Mint a fresh WordPress application password via wp-cli (porcelain). */
-export function mintWordPressAppPassword(helpers: ExtensionDevSetupHelpers): string | null {
+export function mintWordPressAppPassword(helpers: ExtensionDevSetupHelpers, site: DevSite = LOCAL_WORDPRESS): string | null {
   try {
-    const out = wpCli(helpers, [
+    const out = wpCli(helpers, site, [
       "user",
       "application-password",
       "create",
@@ -282,7 +285,7 @@ export async function ensureWordPressAppPasswordReconciled(
   }
 
   // Local and Nango agree (or no local pw) → genuinely stale → mint fresh.
-  const fresh = mintWordPressAppPassword(deps.helpers);
+  const fresh = mintWordPressAppPassword(deps.helpers, deps.site);
   if (!fresh) {
     return { working: false, rotated: false, note: "mint-failed (kept existing)" };
   }
@@ -376,7 +379,8 @@ export async function firstWireWordPressInstance(
   deps: WordPressDevSetupDeps,
   retry: FirstWireRetryOptions = {},
 ): Promise<WordPressFirstWireOutcome> {
-  const appPassword = mintWordPressAppPassword(deps.helpers);
+  const site = deps.site ?? LOCAL_WORDPRESS;
+  const appPassword = mintWordPressAppPassword(deps.helpers, site);
   if (!appPassword) {
     return { ok: false, reason: "wp user application-password create failed (no porcelain output)" };
   }
@@ -399,13 +403,13 @@ export async function firstWireWordPressInstance(
       // Evict any stale URL-keyed `auth_error` probe verdict so the re-validate
       // (and the subsequent reconcile/widget path) re-evaluates the fresh
       // credential, then wait out the short WP-side propagation window.
-      deps.wp.devInvalidateProbeCache?.(LOCAL_WORDPRESS.siteUrl);
+      deps.wp.devInvalidateProbeCache?.(site.siteUrl);
       await sleep(backoffMsForAttempt(attempt - 1));
     }
     try {
       const saved = await deps.wp.devSaveInstance?.({
         id: instanceId,
-        siteUrl: LOCAL_WORDPRESS.siteUrl,
+        siteUrl: site.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
       });
@@ -432,7 +436,7 @@ export async function firstWireWordPressInstance(
     try {
       const persisted = await deps.wp.devPersistLocalInstanceUnvalidated?.({
         id: instanceId,
-        siteUrl: LOCAL_WORDPRESS.siteUrl,
+        siteUrl: site.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
       });
@@ -538,17 +542,49 @@ function isNangoSystemSurface(impl: unknown): impl is NangoSystemSurface {
 // The hook
 // ---------------------------------------------------------------------------
 
+function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, string> {
+  try {
+    const config = resolveImpl(ctx, "@cinatra-ai/host:connector-config") as
+      | { resolveEnvOverrides?(packageName: string): Record<string, string> }
+      | undefined;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/wordpress-mcp-connector") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function validPort(port: string): boolean {
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
+  try {
+    const overrides = resolveDevOverrides(ctx);
+    const { devContainerPrefix, devHttpPort } = overrides;
+    if (devHttpPort && !validPort(devHttpPort)) {
+      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT" };
+    }
+    const site: DevSite = {
+      containerName: devContainerPrefix ? `${devContainerPrefix}-1` : LOCAL_WORDPRESS.containerName,
+      siteUrl: devHttpPort ? `http://localhost:${devHttpPort}` : LOCAL_WORDPRESS.siteUrl,
+    };
+    return await autoSetupLocalWordPress(ctx, site);
+  } catch {
+    return { status: "error", reason: "dev auto-setup failed unexpectedly" };
+  }
+}
+
+async function autoSetupLocalWordPress(ctx: ExtensionDevSetupContext, site: DevSite): Promise<ExtensionDevSetupStatus> {
   const { helpers } = ctx;
-  if (!helpers.probeDockerContainer(LOCAL_WORDPRESS.containerName)) {
+  if (!helpers.probeDockerContainer(site.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_WORDPRESS.containerName} not running (start the development services of the wordpress-mcp-connector folder, see cinatra/dev/README.md there)`,
+      reason: `${site.containerName} not running (start the development services of the wordpress-mcp-connector folder, see cinatra/dev/README.md there)`,
     };
   }
-  if (!helpers.probeHttp(LOCAL_WORDPRESS.siteUrl + "/")) {
-    return { status: "skipped", reason: `${LOCAL_WORDPRESS.siteUrl} not reachable` };
+  if (!helpers.probeHttp(site.siteUrl + "/")) {
+    return { status: "skipped", reason: `${site.siteUrl} not reachable` };
   }
   // The WordPress plugin is consumed as a local clone of cinatra-ai/wordpress-plugin
   // (synced by `cinatra setup dev`) and BIND-MOUNTED into the container at
@@ -558,7 +594,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   // a missing/empty bind mount yields a non-zero `test -f` and the SAME clean
   // skip. `test` is a POSIX sh builtin, so this has no coreutils dependency.
   if (
-    helpers.dockerExecCapture(LOCAL_WORDPRESS.containerName, [
+    helpers.dockerExecCapture(site.containerName, [
       "sh",
       "-c",
       "test -f /var/www/html/wp-content/plugins/cinatra/cinatra.php",
@@ -571,7 +607,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   }
   // WP install: if not installed yet, skip (the operator runs it once;
   // auto-install needs a site admin email we must not invent silently).
-  if (helpers.dockerExecCapture(LOCAL_WORDPRESS.containerName, ["wp", "core", "is-installed", "--allow-root"]).code !== 0) {
+  if (helpers.dockerExecCapture(site.containerName, ["wp", "core", "is-installed", "--allow-root"]).code !== 0) {
     return { status: "skipped", reason: "WordPress not yet installed (run wp core install inside the container first)" };
   }
 
@@ -586,6 +622,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   }
 
   const deps: WordPressDevSetupDeps = {
+    site,
     wp: wpImpl,
     widgetAuth: widgetAuthImpl,
     nango: nangoImpl,
@@ -602,7 +639,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   // first wire; on subsequent wires the reconcile probes REST auth and re-mints
   // ONLY on a definite 401 — re-creating one every boot would litter the
   // admin's application-password list.
-  const existing = deps.wp.listInstances().find((i) => i.siteUrl === LOCAL_WORDPRESS.siteUrl);
+  const existing = deps.wp.listInstances().find((i) => i.siteUrl === site.siteUrl);
   let instanceId: string;
   let created: boolean;
   let reconcile: WordPressReconcileOutcome;
@@ -611,7 +648,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     created = false;
     reconcile = await ensureWordPressAppPasswordReconciled(deps, {
       instanceId: existing.id,
-      siteUrl: LOCAL_WORDPRESS.siteUrl,
+      siteUrl: site.siteUrl,
       username: existing.username,
       providerConfigKey: existing.providerConfigKey ?? deps.nango.providerConfigKeys.wordpress,
       connectionId: existing.connectionId ?? existing.id,
@@ -643,11 +680,11 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   // connect-site credential (a legacy widget UUID 401s); mint one bound to the
   // host-seeded dev actor's org, falling back to the legacy UUID when the dev
   // mint is unavailable.
-  const wpWidgetKey = ctx.mintDevConnectCredential("wordpress", LOCAL_WORDPRESS.siteUrl) || auth.apiKey;
+  const wpWidgetKey = ctx.mintDevConnectCredential("wordpress", site.siteUrl) || auth.apiKey;
   try {
-    wpCli(helpers, ["option", "update", "cinatra_url", ctx.browserBaseUrl]);
-    wpCli(helpers, ["option", "update", "cinatra_api_key", wpWidgetKey]);
-    wpCli(helpers, ["option", "update", "cinatra_instance_id", instanceId]);
+    wpCli(helpers, site, ["option", "update", "cinatra_url", ctx.browserBaseUrl]);
+    wpCli(helpers, site, ["option", "update", "cinatra_api_key", wpWidgetKey]);
+    wpCli(helpers, site, ["option", "update", "cinatra_instance_id", instanceId]);
   } catch {
     // SECRET BOUNDARY: the wp-cli argv embeds the widget api_key — surface only
     // a fixed connector-owned reason, never the raw error.
@@ -666,10 +703,10 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
       : `app-password unconfirmed (${reconcile.note ?? "unknown"})`;
 
   return created
-    ? { status: "created", siteUrl: LOCAL_WORDPRESS.siteUrl, detail: `instance ${instanceId} (${reconcileNote})` }
+    ? { status: "created", siteUrl: site.siteUrl, detail: `instance ${instanceId} (${reconcileNote})` }
     : {
         status: "already-wired",
-        siteUrl: LOCAL_WORDPRESS.siteUrl,
+        siteUrl: site.siteUrl,
         detail: `instance ${instanceId} (config re-pushed; ${reconcileNote})`,
       };
 }

@@ -10,14 +10,14 @@ Set a variable in the shell or in `cinatra/dev/services/.env` (git ignores the f
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WORDPRESS_DEV_HTTP_PORT` | `8080` | Port of WordPress on this machine; set it before the first start, WordPress stores its address |
+| `CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT` | `8080` | Port of WordPress on this machine; set it before the first start, WordPress stores its address |
 | `WORDPRESS_DEV_DB_PORT` | `3307` | Port of MariaDB on this machine |
-| `WORDPRESS_DEV_CONTAINER_PREFIX` | `cinatra-wordpress` | Start of every container name |
+| `CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX` | `cinatra-wordpress` | Start of every container name |
 | `WORDPRESS_DEV_ADMIN_PASSWORD` | `admin` | Password of the WordPress user `admin`; set it before the first start |
 | `WORDPRESS_DEV_DB_PASSWORD` | `wordpress` | Password of the database user `wordpress`; set it before the first start |
 | `WORDPRESS_DEV_DB_ROOT_PASSWORD` | `wordpress-root` | Password of the database user `root`; set it before the first start |
 | `WORDPRESS_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the plugin sends its server-side calls; the plugin accepts only `localhost`, `127.0.0.1` and `host.docker.internal` as the host |
 
-Cinatra's development setup finds WordPress by the container name `cinatra-wordpress-1` and port 8080. With another prefix or port, add the site on the settings page.
+Cinatra's development setup follows the container prefix and HTTP port in the table. Set the same variables for the application and Docker Compose.
 
 The services are those of the `wordpress` profile in the Cinatra repository. The differences: both ports are published on `127.0.0.1` only, the MariaDB and Composer images are bound to a digest, WordPress has a health check, the entrypoint reports a failed step instead of going on and never replaces a plugin with an unchecked file, the values in the table are variables, the demo content file holds only the WordPress part, no profile is needed, and the project has its own name and so its own data. The agent runtime, which that profile starts too, stays in the Cinatra repository. Both use the same container names and ports, so run only one at a time and remove the other with `down` first.
