@@ -20,12 +20,30 @@ import {
 
 const WORDPRESS_PACKAGE_ID = "@cinatra-ai/wordpress-mcp-connector";
 
+/** One answer for a site of another organization and for an unknown id. */
+const SITE_NOT_FOUND = "This WordPress site was not found in your organization.";
+
+/** A site is changed by its own organization: the caller's active organization,
+ * as the host reports it, is the one stored on the site. A site without a stored
+ * organization needs only the manage right. */
+async function canChangeSite(instanceId: string): Promise<boolean> {
+  const deps = getWordPressDeps();
+  const site = deps.listMcpInstances().find((row) => row.id === instanceId);
+  if (!site) return false;
+  if (!site.orgId) return true;
+  const binding = await deps.resolveTrustedSessionBinding();
+  return binding?.orgId === site.orgId;
+}
+
 export async function deleteWordPressInstanceAction(formData: FormData) {
   await requireExtensionAction(WORDPRESS_PACKAGE_ID, "manage");
 
   const instanceId = String(formData.get("instanceId") ?? "").trim();
   if (!instanceId) {
     throw new Error("Missing WordPress instance id.");
+  }
+  if (!(await canChangeSite(instanceId))) {
+    throw new Error(SITE_NOT_FOUND);
   }
 
   await getWordPressDeps().deleteInstance(instanceId);
@@ -96,6 +114,9 @@ export async function installCatalogPluginRemoteAction(
       status: 0,
       wpMessage: "Missing WordPress instance id.",
     };
+  }
+  if (!(await canChangeSite(instanceId).catch(() => false))) {
+    return { outcome: "error", status: 0, wpMessage: SITE_NOT_FOUND };
   }
 
   const deps = getWordPressDeps();

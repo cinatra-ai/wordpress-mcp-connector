@@ -136,6 +136,8 @@ export type WidgetActorContext = {
  */
 export type WordPressMcpInstance = {
   id: string;
+  /** The organization the site belongs to. */
+  orgId?: string;
   name: string;
   siteUrl: string;
   username: string;
@@ -519,6 +521,9 @@ export interface WordPressConnectorDeps {
   resolveContentEditorAgentUrl?: () => Promise<string | null>;
   /** Host-owned instance hard-delete (`@/lib/wordpress-api` deleteWordPressInstance). */
   deleteInstance: (id: string) => Promise<void>;
+  /** The caller's own organization and user id from the host's session, never from
+   * the form; null without an active organization. */
+  resolveTrustedSessionBinding: () => Promise<{ orgId: string; runBy: string } | null>;
   // ---- external-MCP toolbox surfaces (host-bound; consumed by src/mcp/toolbox.ts) ----
   /** Configured WP instances (host `@/lib/wordpress-api` settings). */
   listMcpInstances: () => WordPressMcpInstance[];

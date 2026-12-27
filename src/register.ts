@@ -212,6 +212,10 @@ function buildHostBoundDeps(
       }
     },
     deleteInstance: (id) => wordpressMcp().deleteInstance(id),
+    resolveTrustedSessionBinding: () =>
+      hostService<Pick<WordPressConnectorDeps, "resolveTrustedSessionBinding">>(
+        ctx, "@cinatra-ai/host:instance-connection-gate",
+      ).resolveTrustedSessionBinding(),
     listMcpInstances: () => wordpressMcp().listInstances(),
     probeMcpAdapter: (instance) => wordpressMcp().probeAdapter(instance),
     resolveMcpServerUrl: (siteUrl) => wordpressMcp().resolveServerUrl(siteUrl),

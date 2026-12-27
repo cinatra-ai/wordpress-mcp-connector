@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Only the organization that owns a WordPress site can disconnect it, reconnect it or install the catalog plugin. Organizations can keep separate connections to the same address.
+
 - When you have an active organization, saving a new or unbound WordPress connection in settings now links the site to you and that organization.
 
 - The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person.

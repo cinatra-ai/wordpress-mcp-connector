@@ -53,6 +53,7 @@ function registerStubDeps(extra: Partial<WordPressConnectorDeps> = {}) {
     }),
     dispatchContentEditor: dispatchContentEditorMock,
     deleteInstance: vi.fn(async () => {}),
+    resolveTrustedSessionBinding: vi.fn(async () => null),
     // External-MCP toolbox + instance reads (the handlers' list-and-find).
     listMcpInstances: listMcpInstancesMock,
     probeMcpAdapter: async () => "registered" as const,

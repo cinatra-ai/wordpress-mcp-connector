@@ -42,6 +42,7 @@ function registerStubDeps(resolveWidgetActor?: () => WidgetActorContext | null) 
     dispatchContentEditor: dispatchContentEditorMock,
     ...(resolveWidgetActor ? { resolveWidgetActor } : {}),
     deleteInstance: vi.fn(async () => {}),
+    resolveTrustedSessionBinding: vi.fn(async () => null),
     listMcpInstances: () => [],
     probeMcpAdapter: async () => "registered" as const,
     resolveMcpServerUrl: (siteUrl: string) => siteUrl,

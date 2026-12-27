@@ -980,6 +980,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const current = getWordPressAPISettings();
     const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
+    const orgId = input.orgId?.trim();
+    if (existing?.orgId && existing.orgId !== orgId) {
+      throw new Error("Only the organization that owns this site can reconnect it.");
+    }
     const binding = completeBinding(existing) ?? completeBinding(input);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
@@ -1035,7 +1039,12 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       loggingEnabled: current.loggingEnabled ?? true,
       instances: existing
         ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances.filter((instance) => instance.siteUrl !== nextInstance.siteUrl)],
+        : [
+            nextInstance,
+            ...current.instances.filter((instance) =>
+              instance.siteUrl !== nextInstance.siteUrl || (instance.orgId && instance.orgId !== orgId),
+            ),
+          ],
     });
 
     return nextInstance;

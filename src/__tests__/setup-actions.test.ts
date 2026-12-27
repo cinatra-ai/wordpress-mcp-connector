@@ -36,6 +36,11 @@ import {
 
 const WORDPRESS_PACKAGE_ID = "@cinatra-ai/wordpress-mcp-connector";
 
+const siteDeps = {
+  listMcpInstances: () => [{ id: "inst-1", orgId: "org-1" }],
+  resolveTrustedSessionBinding: async () => ({ orgId: "org-1", runBy: "user-1" }),
+};
+
 function formData(fields: Record<string, string>): FormData {
   const fd = new FormData();
   for (const [key, value] of Object.entries(fields)) {
@@ -62,7 +67,7 @@ describe("installCatalogPluginRemoteAction — manage-gated, hardcoded-target, n
         plugin: "enable-abilities-for-mcp/enable-abilities-for-mcp.php",
       }),
     );
-    registerWordPressConnector({ installCatalogPluginRemote } as never);
+    registerWordPressConnector({ ...siteDeps, installCatalogPluginRemote } as never);
 
     await installCatalogPluginRemoteAction(formData({ instanceId: "inst-1" }));
 
@@ -73,7 +78,7 @@ describe("installCatalogPluginRemoteAction — manage-gated, hardcoded-target, n
   it("a manage-gate DENY throws BEFORE the deps member is ever called", async () => {
     requireExtensionAction.mockRejectedValueOnce(new Error("not an org admin"));
     const installCatalogPluginRemote = vi.fn();
-    registerWordPressConnector({ installCatalogPluginRemote } as never);
+    registerWordPressConnector({ ...siteDeps, installCatalogPluginRemote } as never);
 
     await expect(
       installCatalogPluginRemoteAction(formData({ instanceId: "inst-1" })),
@@ -99,7 +104,7 @@ describe("installCatalogPluginRemoteAction — manage-gated, hardcoded-target, n
         plugin: "enable-abilities-for-mcp/enable-abilities-for-mcp.php",
       }),
     );
-    registerWordPressConnector({ installCatalogPluginRemote } as never);
+    registerWordPressConnector({ ...siteDeps, installCatalogPluginRemote } as never);
 
     // A crafted form trying to smuggle a different plugin target — the action
     // has no code path that reads any field but instanceId.
@@ -112,7 +117,7 @@ describe("installCatalogPluginRemoteAction — manage-gated, hardcoded-target, n
   });
 
   it("an unbound deps member (older connector build) resolves a typed 'error' outcome, never throws", async () => {
-    registerWordPressConnector({} as never);
+    registerWordPressConnector({ ...siteDeps } as never);
 
     const result = await installCatalogPluginRemoteAction(formData({ instanceId: "inst-1" }));
 
@@ -127,7 +132,7 @@ describe("installCatalogPluginRemoteAction — manage-gated, hardcoded-target, n
     const installCatalogPluginRemote = vi.fn(
       async (): Promise<InstallCatalogPluginOutcome> => ({ outcome: "forbidden", status: 403 }),
     );
-    registerWordPressConnector({ installCatalogPluginRemote } as never);
+    registerWordPressConnector({ ...siteDeps, installCatalogPluginRemote } as never);
 
     const result = await installCatalogPluginRemoteAction(formData({ instanceId: "inst-1" }));
 

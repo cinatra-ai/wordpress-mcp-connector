@@ -69,6 +69,7 @@ const buildDeps = () => ({
   buildListPage: <T,>(items: T[], total: number) => ({ items, total }),
   dispatchContentEditor: vi.fn(async () => ""),
   deleteInstance: vi.fn(async () => {}),
+  resolveTrustedSessionBinding: vi.fn(async () => null),
   listMcpInstances,
   probeMcpAdapter,
   resolveMcpServerUrl: (siteUrl: string) =>

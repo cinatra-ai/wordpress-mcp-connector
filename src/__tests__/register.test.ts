@@ -625,15 +625,15 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(store.wordpress.instances).toMatchObject([{ id, orgId: "org-1", runBy: "user-1" }]);
     });
 
-    it("keeps the stored binding on reconnect with another organization or none", async () => {
+    it("requires the site's organization to reconnect and keeps the stored binding", async () => {
       const { provider, getActor, store } = setup();
       await provider.materialize(input);
       const binding = { orgId: "org-2", runBy: "user-2" };
       Object.assign(store.wordpress.instances[0], binding);
-      await provider.materialize(input);
+      await expect(provider.materialize(input)).rejects.toThrow("Only the organization");
       expect(store.wordpress.instances).toMatchObject([binding]);
       getActor.mockResolvedValueOnce({ userId: "user-1", organizationId: null, orgRole: null });
-      await provider.materialize(input);
+      await expect(provider.materialize(input)).rejects.toThrow("Only the organization");
       expect(store.wordpress.instances).toMatchObject([binding]);
     });
 

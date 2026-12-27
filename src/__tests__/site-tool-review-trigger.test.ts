@@ -54,6 +54,7 @@ function registerStubDeps(extra: Partial<WordPressConnectorDeps> = {}) {
     buildListPage: (items, total, offset, limit) => ({ items, total }),
     dispatchContentEditor: vi.fn(async () => "{}"),
     deleteInstance: vi.fn(async () => {}),
+    resolveTrustedSessionBinding: vi.fn(async () => null),
     listMcpInstances: listMcpInstancesMock,
     probeMcpAdapter: async () => "registered" as const,
     resolveMcpServerUrl: (siteUrl: string) => siteUrl,

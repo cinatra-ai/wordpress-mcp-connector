@@ -353,6 +353,8 @@ describe("saveWordPressInstanceFromNangoConnection — the UNGATED materializer 
       siteUrl: "https://site.example",
       providerConfigKey: "cinatra-wordpress",
       connectionId: "inst-1",
+      orgId: "org-1",
+      runBy: "user-2",
     });
 
     expect(gate.enforceInstanceConnectionUse).not.toHaveBeenCalled();

@@ -29,6 +29,7 @@ function registerStubDeps() {
     buildListPage: (items, total) => ({ items, total }),
     dispatchContentEditor: dispatchContentEditorMock,
     deleteInstance: vi.fn(async () => {}),
+    resolveTrustedSessionBinding: vi.fn(async () => null),
     // External-MCP toolbox surfaces (unused by this suite's code paths).
     listMcpInstances: () => [],
     probeMcpAdapter: async () => "registered" as const,
