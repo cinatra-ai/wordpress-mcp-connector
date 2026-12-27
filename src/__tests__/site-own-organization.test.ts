@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { _resetWordPressDepsForTests, getWordPressDeps } from "../deps";
-import type { WordPressInstanceSettings } from "../lib/wordpress-client";
+import type { WordPressClient, WordPressInstanceSettings } from "../lib/wordpress-client";
 import { register } from "../register";
 import { deleteWordPressInstanceAction, installCatalogPluginRemoteAction } from "../setup-actions";
 
@@ -30,6 +30,12 @@ function form(id: string) {
   return data;
 }
 
+function pause() {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  return { waiting, release };
+}
+
 function setup(orgId: string | null = "org-a", instances = [site("a"), site("b")]) {
   const store = { wordpress: { instances, loggingEnabled: false } };
   const before = structuredClone(store);
@@ -47,20 +53,36 @@ function setup(orgId: string | null = "org-a", instances = [site("a"), site("b")
     throw new Error("Unexpected WordPress request.");
   });
   vi.stubGlobal("fetch", request);
+  function holdValidation() {
+    const started = pause();
+    const validation = pause();
+    request.mockImplementationOnce(async () => {
+      started.release();
+      await validation.waiting;
+      return Response.json({});
+    });
+    return { started: started.waiting, release: validation.release };
+  }
 
   const services: Record<string, unknown> = {
     "@cinatra-ai/host:connector-config": { read: (key: "wordpress") => store[key], write },
     "@cinatra-ai/host:instance-connection-gate": {
       resolveTrustedSessionBinding,
+      resolveOrSeedInstanceIdentity: async () => {},
       enforceInstanceConnectionUse: async () => ({ gated: true }),
     },
-    "nango-system": { isNangoConfigured: () => true, deleteNangoConnection, getNangoCredentials },
+    "nango-system": {
+      providerConfigKeys: { wordpress: "wordpress" },
+      isNangoConfigured: () => true, deleteNangoConnection, getNangoCredentials,
+      ensureNangoIntegration: async () => {}, importNangoConnection: async () => {},
+    },
   };
   const resolveProviders = vi.fn((key: string) =>
     services[key] ? [{ packageName: "host", impl: services[key] }] : [],
   );
+  const getActor = vi.fn(async () => ({ organizationId: orgId, userId: "admin" }));
   register({
-    authSession: { getActor: async () => ({ organizationId: orgId, userId: "admin" }) },
+    authSession: { getActor },
     capabilities: {
       registerProvider(key: string, provider: { impl: object }) {
         services[key] = key === "@cinatra-ai/host:wordpress-mcp"
@@ -85,7 +107,15 @@ function setup(orgId: string | null = "org-a", instances = [site("a"), site("b")
     expect(getNangoCredentials).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
   }
-  return { store, connect, resolveTrustedSessionBinding, request, deleteNangoConnection, expectUnchanged };
+  const admin = services["@cinatra-ai/host:wordpress-mcp"] as Pick<
+    WordPressClient,
+    "saveWordPressInstance" | "setWordPressInstanceBlogConnector" | "saveWordPressLoggingSettings"
+    | "persistLocalDevWordPressInstanceUnvalidated"
+  >;
+  return {
+    store, connect, resolveTrustedSessionBinding, request, deleteNangoConnection, expectUnchanged,
+    admin, getActor, holdValidation, write,
+  };
 }
 
 describe("A site is changed by its own organization", () => {
@@ -164,6 +194,101 @@ describe("A site is changed by its own organization", () => {
       site("a"),
       site("b"),
     ]);
+  });
+
+  it("keeps both organizations when they connect the same address at once", async () => {
+    const { connect, store, getActor, holdValidation } = setup("org-a", []);
+    const { siteUrl } = site("shared");
+    const validation = holdValidation();
+    const first = connect("connection-a", siteUrl);
+    await validation.started;
+    getActor.mockResolvedValueOnce({ organizationId: "org-b", userId: "user-b" });
+    const second = connect("connection-b", siteUrl);
+    validation.release();
+    await Promise.all([first, second]);
+    expect(store.wordpress.instances).toMatchObject([
+      { siteUrl, orgId: "org-b", connectionId: "connection-b" },
+      { siteUrl, orgId: "org-a", connectionId: "connection-a" },
+    ]);
+  });
+
+  it("keeps a new connection when another site is disconnected during validation", async () => {
+    const { connect, store, holdValidation } = setup("org-a", [site("a")]);
+    const validation = holdValidation();
+    const saving = connect("new", site("new").siteUrl);
+    await validation.started;
+    const removing = deleteWordPressInstanceAction(form("a"));
+    validation.release();
+    await Promise.all([saving, removing]);
+    expect(store.wordpress.instances).toMatchObject([{ connectionId: "new", orgId: "org-a" }]);
+  });
+
+  it("finishes a save before disconnecting the same site", async () => {
+    const { admin, store, holdValidation, deleteNangoConnection } = setup();
+    const validation = holdValidation();
+    const saving = admin.saveWordPressInstance(site("a"));
+    await validation.started;
+    const removing = getWordPressDeps().deleteInstance("a");
+    validation.release();
+    await Promise.all([saving, removing]);
+    expect(deleteNangoConnection).toHaveBeenCalledTimes(1);
+    expect(store.wordpress.instances).toEqual([site("b")]);
+  });
+
+  it("keeps blog connector changes made while an edit is being validated", async () => {
+    const { admin, store, holdValidation } = setup();
+    const validation = holdValidation();
+    const saving = admin.saveWordPressInstance({ id: "a", siteUrl: site("a").siteUrl, username: "example" });
+    await validation.started;
+    admin.setWordPressInstanceBlogConnector("a", "first");
+    admin.setWordPressInstanceBlogConnector("b", "second");
+    validation.release();
+    await saving;
+    expect(store.wordpress.instances).toMatchObject([
+      { id: "a", blogConnectorId: "first", name: "Updated site" },
+      { id: "b", blogConnectorId: "second" },
+    ]);
+  });
+
+  it("keeps a local site and logging changes made while removing a connection", async () => {
+    const { admin, store, deleteNangoConnection } = setup();
+    const started = pause();
+    const removal = pause();
+    deleteNangoConnection.mockImplementationOnce(() => {
+      started.release();
+      return removal.waiting;
+    });
+    const removing = deleteWordPressInstanceAction(form("a"));
+    await started.waiting;
+    const local = await admin.persistLocalDevWordPressInstanceUnvalidated({
+      ...site("local"), siteUrl: "http://localhost",
+    });
+    await admin.saveWordPressLoggingSettings(true);
+    removal.release();
+    await removing;
+    expect(store.wordpress).toEqual({ instances: [local, site("b")], loggingEnabled: true });
+  });
+
+  it("continues with the next save after a failed reconnect", async () => {
+    const { connect, store } = setup();
+    const failed = connect("connection-b", site("b").siteUrl);
+    const next = connect("connection-a", site("a").siteUrl);
+    await expect(failed).rejects.toThrow("Only the organization");
+    await next;
+    expect(store.wordpress.instances).toMatchObject([{ id: "a", name: "Updated site" }, site("b")]);
+  });
+
+  it("refuses a reconnect when the site's organization changes during validation", async () => {
+    const { connect, store, holdValidation, write } = setup();
+    const validation = holdValidation();
+    const saving = connect("connection-a", site("a").siteUrl);
+    await validation.started;
+    const changed = { ...site("a"), orgId: "org-b", runBy: "user-b" };
+    store.wordpress.instances[0] = changed;
+    validation.release();
+    await expect(saving).rejects.toThrow("Only the organization that owns this site can reconnect it.");
+    expect(write).not.toHaveBeenCalled();
+    expect(store.wordpress.instances).toEqual([changed, site("b")]);
   });
 
   it("replaces only the organization's own and unassigned connections at the same address", async () => {

@@ -791,9 +791,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     orgId?: string;
     runBy?: string;
   }) {
-    const current = getWordPressAPISettings();
-    const existing = input.id ? current.instances.find((instance) => instance.id === input.id) : null;
-    const applicationPassword = input.applicationPassword?.trim() || existing?.applicationPassword || "";
+    const applicationPassword = input.applicationPassword?.trim()
+      || (input.id && readWordPressInstanceById(input.id)?.applicationPassword) || "";
 
     if (!applicationPassword) {
       throw new Error("Enter an application password to continue.");
@@ -805,6 +804,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       applicationPassword,
     });
 
+    const current = getWordPressAPISettings();
+    const existing = input.id ? current.instances.find((instance) => instance.id === input.id) : null;
     const timestamp = new Date().toISOString();
     const instanceId = input.id?.trim() || randomUUID();
     const nextBlogConnectorId =
@@ -978,13 +979,15 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     orgId?: string;
     runBy?: string;
   }) {
-    const current = getWordPressAPISettings();
-    const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
     const orgId = input.orgId?.trim();
-    if (existing?.orgId && existing.orgId !== orgId) {
-      throw new Error("Only the organization that owns this site can reconnect it.");
+    function findOwnedConnection(instances: WordPressInstanceSettings[]) {
+      const existing = instances.find((instance) => instance.connectionId === input.connectionId);
+      if (existing?.orgId && existing.orgId !== orgId) {
+        throw new Error("Only the organization that owns this site can reconnect it.");
+      }
+      return existing;
     }
-    const binding = completeBinding(existing) ?? completeBinding(input);
+    findOwnedConnection(getWordPressAPISettings().instances);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1014,6 +1017,9 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       username: credentials.username,
       applicationPassword: credentials.password,
     });
+    const current = getWordPressAPISettings();
+    const existing = findOwnedConnection(current.instances);
+    const binding = completeBinding(existing) ?? completeBinding(input);
     const timestamp = new Date().toISOString();
     const nextInstance: WordPressInstanceSettings = {
       id: existing?.id ?? randomUUID(),
@@ -1051,11 +1057,11 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   async function deleteWordPressInstance(instanceId: string) {
-    const current = getWordPressAPISettings();
-    const existing = current.instances.find((instance) => instance.id === instanceId);
+    const existing = readWordPressInstanceById(instanceId);
     if (existing?.providerConfigKey && existing.connectionId) {
       await nango().deleteNangoConnection(existing.providerConfigKey, existing.connectionId);
     }
+    const current = getWordPressAPISettings();
     writeSettings({
       loggingEnabled: current.loggingEnabled ?? true,
       instances: current.instances.filter((instance) => instance.id !== instanceId),
@@ -1786,16 +1792,25 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     };
   }
 
+  // Run whole saves and disconnects in order so a pending save cannot restore
+  // a disconnected site. This client's queue cannot coordinate separate server processes.
+  let pending = Promise.resolve();
+  function enqueue<T>(operation: () => Promise<T>) {
+    const result = pending.then(operation);
+    pending = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   return {
     getWordPressAPISettings,
     getWordPressLoggingSettings,
     getWordPressAPIStatus,
     readWordPressInstanceById,
     validateWordPressInstanceConnection,
-    saveWordPressInstance,
+    saveWordPressInstance: (input) => enqueue(() => saveWordPressInstance(input)),
     persistLocalDevWordPressInstanceUnvalidated,
-    saveWordPressInstanceFromNangoConnection,
-    deleteWordPressInstance,
+    saveWordPressInstanceFromNangoConnection: (input) => enqueue(() => saveWordPressInstanceFromNangoConnection(input)),
+    deleteWordPressInstance: (id) => enqueue(() => deleteWordPressInstance(id)),
     setWordPressInstanceBlogConnector,
     saveWordPressLoggingSettings,
     listWordPressInstances,
