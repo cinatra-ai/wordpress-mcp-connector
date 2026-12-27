@@ -68,6 +68,10 @@
     "logo": "./cinatra/logo.svg",
     "providesExternalMcpToolbox": true,
     "serverEntry": "./register",
+    "secretSettingsFields": {
+      "wordpress": ["instances[].applicationPassword"],
+      "wordpress_widget_auth": ["apiKey", "webhookSecret"]
+    },
     "devSetup": "./src/dev-setup",
     "requestedHostPorts": [
       "authSession",
