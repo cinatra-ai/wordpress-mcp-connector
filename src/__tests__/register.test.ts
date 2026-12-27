@@ -1,7 +1,7 @@
 // `register(ctx)` shape — the Stage 3 transport-DI inversion plus the
 // cinatra#172 Stage H3 extension: the connector binds its host deps slot
 // itself (always-bind since the post-cutover sweep, lazy per-call
-// host-service resolution) over mcp-pagination, content-editor-dispatch, the
+// host-service resolution) over mcp-pagination, the
 // EXTENDED `@cinatra-ai/host:wordpress-mcp` (connection/instance-admin reads)
 // and the NEW `@cinatra-ai/host:wordpress-content` (post/media CRUD).
 // Leaf-graph pin: the entry imports ONLY ./deps. Slot-timing coverage

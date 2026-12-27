@@ -67,7 +67,6 @@ const CHAT = { surface: "chat" } as const;
 const buildDeps = () => ({
   decodeCursor: () => 0,
   buildListPage: <T,>(items: T[], total: number) => ({ items, total }),
-  dispatchContentEditor: vi.fn(async () => ""),
   deleteInstance: vi.fn(async () => {}),
   listMcpInstances,
   probeMcpAdapter,

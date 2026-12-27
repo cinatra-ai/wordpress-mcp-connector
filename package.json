@@ -18,10 +18,8 @@
     "./setup-page": "./src/setup-page.tsx",
     "./setup-actions": "./src/setup-actions.ts",
     "./mcp-handlers": "./src/mcp/handlers.ts",
-    "./mcp-relay": "./src/mcp/relay.ts",
     "./mcp-toolbox": "./src/mcp/toolbox.ts",
     "./mcp-module": "./src/mcp/module.ts",
-    "./widget-chat-tool": "./src/widget-chat-tool.ts",
     "./src/webhooks/post-published": "./src/webhooks/post-published.ts",
     "./src/dev-setup": "./src/dev-setup.ts"
   },
@@ -75,8 +73,7 @@
     "requestedHostPorts": [
       "authSession",
       "nango",
-      "capabilities",
-      "settings"
+      "capabilities"
     ],
     "dependencies": [
       {
