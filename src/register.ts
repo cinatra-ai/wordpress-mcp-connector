@@ -4,7 +4,7 @@
 // imports `registerWordPressConnector` — this entry binds the connector's
 // host deps AT ACTIVATION by adapting the per-concern host services published
 // in the capability registry (`@cinatra-ai/host:*` — mcp-pagination,
-// content-editor-dispatch, wordpress-mcp, and — cinatra#172 Stage H3 — the
+// wordpress-mcp, and — cinatra#172 Stage H3 — the
 // post/media content surface wordpress-content). Every adapter member resolves
 // its host service LAZILY at call time, so activation order against the
 // host's boot imports never matters.
@@ -72,9 +72,6 @@ type NangoConnectionMaterializer = {
 type HostMcpPaginationShape = {
   decodeCursor: WordPressConnectorDeps["decodeCursor"];
   buildListPage: WordPressConnectorDeps["buildListPage"];
-};
-type HostContentEditorDispatchShape = {
-  dispatch: WordPressConnectorDeps["dispatchContentEditor"];
 };
 type HostWordPressMcpShape = {
   devInvalidateProbeCache(siteUrl: string): void;
@@ -179,8 +176,6 @@ function buildHostBoundDeps(
   wordpressClient: WordPressClient,
 ): WordPressConnectorDeps {
   const pagination = () => hostService<HostMcpPaginationShape>(ctx, "@cinatra-ai/host:mcp-pagination");
-  const contentEditor = () =>
-    hostService<HostContentEditorDispatchShape>(ctx, "@cinatra-ai/host:content-editor-dispatch");
   const wordpressMcp = () => hostService<HostWordPressMcpShape>(ctx, "@cinatra-ai/host:wordpress-mcp");
   const wordpressContent = () =>
     hostService<HostWordPressContentShape>(ctx, "@cinatra-ai/host:wordpress-content");
@@ -197,20 +192,6 @@ function buildHostBoundDeps(
     decodeCursor: (cursor) => pagination().decodeCursor(cursor),
     buildListPage: <T,>(items: T[], total: number, offset: number, limit: number) =>
       pagination().buildListPage(items, total, offset, limit),
-    dispatchContentEditor: (input) => contentEditor().dispatch(input),
-    // Boundary fix (cinatra#978): the content-editor A2A URL override arrives
-    // through the granted `settings` host port (key "content_editor_a2a_url"),
-    // never from a direct process.env read in connector code. A host that
-    // cannot serve the port (skew) degrades to `null` → the handler's static
-    // default URL, the same posture as an unset override.
-    resolveContentEditorAgentUrl: async () => {
-      try {
-        const value = await ctx.settings.get<string>("content_editor_a2a_url");
-        return typeof value === "string" && value.length > 0 ? value : null;
-      } catch {
-        return null;
-      }
-    },
     deleteInstance: (id) => wordpressMcp().deleteInstance(id),
     listMcpInstances: () => wordpressMcp().listInstances(),
     probeMcpAdapter: (instance) => wordpressMcp().probeAdapter(instance),

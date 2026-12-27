@@ -10,11 +10,6 @@
 //
 // Host-shared surfaces delivered here (no non-SDK `@cinatra-ai/*` code edge):
 //   - decodeCursor/buildListPage — `@/lib/mcp-pagination` (host-shared utility).
-//   - dispatchContentEditor      — the wordpress-content-editor A2A dispatch
-//                                  (host owns the `@cinatra-ai/a2a` client +
-//                                  `@cinatra-ai/llm` bearer token + history walk).
-//                                  SAME shape as the drupal connector's seam so
-//                                  the host can bind ONE shared helper.
 //   - deleteInstance             — instance hard-delete (the relocated
 //                                  `deleteWordPressInstanceAction` admin op; the
 //                                  host owns the `@/lib/wordpress-api` edge).
@@ -50,81 +45,6 @@ export type GuardedSiteToolCallInput = {
 export const SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL =
   "wordpress_site_tool_call denied: this Cinatra host does not enforce guarded site-tool calls. " +
   "Update Cinatra to read site tools.";
-
-/**
- * Blocking A2A dispatch to the wordpress-content-editor WayFlow agent. The host
- * owns the `@cinatra-ai/a2a` client, the `@cinatra-ai/llm` bearer-token mint, and
- * the `task.history` walk (the connector never sees an A2A `Task`). Returns the
- * raw agent text reply; the connector code-fence-strips + JSON.parses it.
- *
- * SHARED with the drupal connector — bind ONE host helper for both.
- */
-export type DispatchContentEditorInput = {
-  /** Resolved A2A agent URL (host reads the per-connector env override). */
-  agentUrl: string;
-  /** Opaque JSON-serializable payload forwarded as the A2A message text. */
-  payload: unknown;
-  /** Blocking budget (ms); aligned with the /chat blocking budget (300_000). */
-  timeoutMs: number;
-  /**
-   * npm package name of the content-editor agent (cinatra#246). The host uses
-   * it to resolve the agent template and pre-create a real `agent_run` row
-   * bound to the deployment's identity, so the downstream `/api/mcp` CMS write
-   * is authorized through the production agent-run OBO path (not the dev-admin
-   * bypass). Always `@cinatra-ai/wordpress-agent` for this connector.
-   */
-  packageName: string;
-  /**
-   * S5 delegated-widget OBO override (cinatra public-site-widget path). Set by
-   * `wordpress_content_editor_run` ONLY when the active turn is driven by a
-   * trusted `public_site_widget` delegated actor (§5 G1/G4 of the S5-W1
-   * OBO-widget-principal design). When present, the host binding MUST forward it
-   * verbatim to `dispatchContentEditorViaA2A` so the carrier `agent_run` is
-   * created AS THE END USER (`runBy`) against the SERVER-PINNED `instanceId`,
-   * with `sourceType:"public_site_widget"` stamped so the downstream bridge
-   * suppresses the platform-admin bypass and the CMS write authorizes on the
-   * per-instance write-authority gate — never install/single-tenant/anonymous
-   * identity, no privilege widening. ABSENT on the normal (non-widget) agent
-   * path → the dispatch is byte-identical to today (production agent-run OBO). */
-  actorOverride?: WidgetActorOverride;
-};
-
-/**
- * The delegated-widget OBO override the content-editor dispatch carries on the
- * `public_site_widget` path. Field-for-field the shape the host dispatch seam
- * (`src/lib/host-content-editor-dispatch.ts`, cinatra#408) already accepts, so
- * the host binding threads it straight through with no re-mapping:
- *   • `runBy`      — the authenticated END-USER id (never the install identity).
- *   • `orgId`      — the widget user's org scope.
- *   • `instanceId` — the SERVER-PINNED canonical instance (verified-origin
- *                    re-pin); the write target, never a model-forgeable value.
- *   • `sourceType` — fixed `"public_site_widget"` discriminator.
- */
-export type WidgetActorOverride = {
-  runBy: string;
-  orgId: string;
-  instanceId: string;
-  sourceType: "public_site_widget";
-};
-
-/**
- * Trusted delegated-widget actor context for the ACTIVE MCP request frame
- * (cinatra S5-W1). Resolved host-side from the SAME trusted frame
- * `requireInstanceWriteAuthority` reads (`resolveExtensionActorContext()`),
- * NEVER from connector tool input or the SDK `request.actor` field.
- */
-export type WidgetActorContext = {
-  /** Fixed discriminator — this turn is a `public_site_widget` delegation. A
-   * non-null context is ALWAYS a widget-delegated call by construction. */
-  delegation: "public_site_widget";
-  /** Authenticated END-USER id (the carrier run's `runBy`). */
-  runBy: string;
-  /** Org scope (the `cwu_` claim; never session-derived). */
-  orgId: string;
-  /** SERVER-PINNED canonical instance (verified-origin re-pin). The model's
-   * tool-arg `instanceId` MUST equal this or the write is refused. */
-  instanceId: string;
-};
 
 /**
  * The instance fields the external-MCP toolbox needs (structural subset of the
@@ -482,41 +402,6 @@ export type SiteServerHealthRow = {
 export interface WordPressConnectorDeps {
   decodeCursor: (cursor?: string) => number;
   buildListPage: <T>(items: T[], total: number, offset: number, limit: number) => ListPage<T>;
-  /** Host-owned A2A dispatch to the wordpress-content-editor agent. */
-  dispatchContentEditor: (input: DispatchContentEditorInput) => Promise<string>;
-  /**
-   * S5 delegated-widget OBO seam (cinatra S5-W1). Resolves the trusted
-   * `public_site_widget` delegated actor for the ACTIVE MCP request frame, or
-   * `null` on the normal (non-widget) agent path. Host-derived ONLY — the SAME
-   * trusted request frame `requireInstanceWriteAuthority` reads
-   * (`resolveExtensionActorContext()`), NEVER connector tool input or the SDK
-   * `request.actor` field.
-   *
-   * `wordpress_content_editor_run` consumes it: when it returns a
-   * `public_site_widget` context the handler (a) FAIL-CLOSED asserts the model's
-   * tool-arg `instanceId` === the pinned `instanceId` (`instance_pin_mismatch`)
-   * — closing the model-chosen-instance loosening the LLM+MCP hop introduces —
-   * and (b) reconstructs `actorOverride {runBy, orgId, instanceId, sourceType:
-   * "public_site_widget"}` from THIS trusted actor (never route/tool state) and
-   * threads it into `dispatchContentEditor`.
-   *
-   * OPTIONAL for skew: a pre-S5 host that never mints a widget delegation leaves
-   * this UNBOUND; the handler's `?.() ?? null` then yields the non-widget path,
-   * byte-identical to today. CONTRACT: the CORE WAVE that introduces the
-   * `public_site_widget` MCP delegation MUST bind this resolver in the SAME
-   * change — otherwise a widget-delegated turn would silently run under the
-   * install identity instead of the end user (a parity gap, not a loosening).
-   */
-  resolveWidgetActor?: () => WidgetActorContext | null;
-  /**
-   * OPTIONAL per-deployment override for the content-editor A2A agent URL.
-   * Bound by `register.ts` to the `settings` host port (key
-   * `content_editor_a2a_url`) — connector code never reads `process.env`
-   * (boundary rule, cinatra#978). Resolves `null` when no override is
-   * configured; the handler then uses its static default URL. OPTIONAL for
-   * skew: a deps binding that predates this member falls back the same way.
-   */
-  resolveContentEditorAgentUrl?: () => Promise<string | null>;
   /** Host-owned instance hard-delete (`@/lib/wordpress-api` deleteWordPressInstance). */
   deleteInstance: (id: string) => Promise<void>;
   // ---- external-MCP toolbox surfaces (host-bound; consumed by src/mcp/toolbox.ts) ----
@@ -674,7 +559,7 @@ export interface WordPressConnectorDeps {
    * — and no live model surface reaches it in S2 anyway (delegated deny-by-default
    * + no agent-run allowlist), so the primitives stay dark until the S7 cutover.
    *
-   * OPTIONAL for skew (matching `resolveWidgetActor`): a deps binding
+   * OPTIONAL for skew: a deps binding
    * that predates this member leaves it UNBOUND. The handler then DENIES with a
    * descriptive fail-closed error (never calls an ungoverned path) — so an old /
    * partial binding fails closed rather than crashing opaquely.
