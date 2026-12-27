@@ -70,6 +70,19 @@ const OUTWARD = { outward: {} };
 const NO_OUTWARD_TOOL_NAMES = new Set(["wordpress_site_tool_call", "wordpress_site_tools_list"]);
 const NO_OUTWARD = { outward: "none" as const };
 
+const READ_HINTS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: string } }> = {
+  wordpress_site_tools_list: { annotations: { title: "List WordPress tools", ...READ_HINTS } },
+  // The handler refuses every ability that is not a known read.
+  wordpress_site_tool_call: { annotations: { title: "Call a read-only WordPress tool", ...READ_HINTS } },
+};
+
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
 // a step only when its registration declares `passthroughStep`:
@@ -124,6 +137,7 @@ export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
         ...(CHAT_STEPS[name] ?? {}),
+        ...(READ_MARKS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({
