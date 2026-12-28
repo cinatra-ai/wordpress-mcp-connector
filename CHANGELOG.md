@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- refactor: the connector starts no agent. The code that passed a content edit to an agent was called by nobody and is removed, with the exports `./widget-chat-tool` and `./mcp-relay` and the setting `content_editor_a2a_url`
+
 - When you have an active organization, saving a new or unbound WordPress connection in settings now links the site to you and that organization.
 
 - The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person.
