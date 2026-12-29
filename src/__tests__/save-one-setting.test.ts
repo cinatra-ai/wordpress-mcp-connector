@@ -70,6 +70,7 @@ function client(settings: unknown = config) {
 const sites = () => stored.instances as Site[];
 const siteIds = () => sites().map(({ id }) => id);
 const NEW_SITE = { siteUrl: "https://new.example", username: "made-up-user", applicationPassword: "made-up-password" };
+const LOCAL = { siteUrl: "http://localhost:8080", username: "made-up-user", applicationPassword: "made-up-password" };
 const CONNECTION = { siteUrl: "https://new.example", providerConfigKey: "cinatra-wordpress", connectionId: "conn-new" };
 
 beforeEach(() => {
@@ -163,6 +164,30 @@ describe("saving one WordPress setting or site", () => {
     expect(sites()[1]).toMatchObject({ siteUrl: "https://new.example", blogConnectorId: "a-blog", orgId: "org-1", runBy: "user-1" });
   });
 
+  it.each([
+    ["a site", site("one", { connectionId: "conn-new" })],
+    ["a site that is not complete", { id: "unfinished", connectionId: "conn-new" }],
+  ])("connecting %s again is refused when it is removed by then", async (_what, known) => {
+    read = { ...read, instances: [site("two"), known] };
+    meanwhile = () => {
+      stored = { ...stored, instances: [site("two")] };
+    };
+    await expect(client().saveWordPressInstanceFromNangoConnection(CONNECTION)).rejects.toThrow("not saved");
+    expect(askSite).toHaveBeenCalled();
+    expect(sites()).toEqual([site("two")]);
+  });
+
+  it.each([
+    ["a new connection", () => client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, siteUrl: LOCAL.siteUrl })],
+    ["the local development save", () => client().persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "new" })],
+  ])("%s at a stored address takes the place of the site there, and keeps one that is not complete", async (_way, save) => {
+    const half = { id: "half", siteUrl: LOCAL.siteUrl, blogConnectorId: "a-blog" };
+    stored = { ...stored, instances: [site("one"), site("same", { siteUrl: LOCAL.siteUrl }), half] };
+    const saved = await save();
+    expect(sites()).toEqual([JSON.parse(JSON.stringify(saved)), site("one"), half]);
+    expect(saved.siteUrl).toBe(LOCAL.siteUrl);
+  });
+
   it("connecting a site whose stored entry has no id gives it one", async () => {
     stored = { ...stored, instances: [site("two"), { ...site("one", { connectionId: "conn-new" }), id: undefined }] };
     const saved = await client().saveWordPressInstanceFromNangoConnection(CONNECTION);
@@ -188,11 +213,18 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it("the local development save keeps the other sites as they are stored", async () => {
-    const local = { siteUrl: "http://localhost:8080", username: "made-up-user", applicationPassword: "made-up-password" };
-    stored = { ...stored, instances: [site("one"), site("two"), site("local", { siteUrl: local.siteUrl, blogConnectorId: "a-blog" })] };
-    const saved = await client().persistLocalDevWordPressInstanceUnvalidated(local);
+    stored = { ...stored, instances: [site("one"), site("two"), site("local", { siteUrl: LOCAL.siteUrl, blogConnectorId: "a-blog" })] };
+    const saved = await client().persistLocalDevWordPressInstanceUnvalidated(LOCAL);
     expect(saved).toMatchObject({ id: "local", connectionId: "local", blogConnectorId: "a-blog" });
     expect(siteIds()).toEqual(["one", "two", "local"]);
+  });
+
+  it("the local development save changes the complete site at its address, not one that is not complete", async () => {
+    const half = { id: "half", siteUrl: LOCAL.siteUrl };
+    stored = { ...stored, instances: [half, site("local", { siteUrl: LOCAL.siteUrl })] };
+    const saved = await client().persistLocalDevWordPressInstanceUnvalidated(LOCAL);
+    expect(saved.id).toBe("local");
+    expect(sites()).toEqual([half, JSON.parse(JSON.stringify(saved))]);
   });
 
   it("a host that cannot change one setting gets an error before anything is changed", async () => {

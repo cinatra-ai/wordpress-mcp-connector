@@ -390,6 +390,9 @@ export type WordPressClient = {
  * descriptive error, never a silent fallback).
  */
 export function createWordPressClient(ctx: ExtensionHostContext): WordPressClient {
+  const CHANGED_MEANWHILE =
+    "The WordPress site was not saved, because it was changed or removed in the meantime. Try again.";
+
   function hostService<T>(capability: string): T {
     // Prefer a provider registered by ANOTHER package (the host / the nango
     // gateway). This connector registers ITSELF under the wordpress ids in
@@ -442,7 +445,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     changeSettings: ReturnType<typeof settingsChanger>,
     input: {
       isThisSite: (instance: WordPressInstanceSettings) => boolean;
-      /** A new site takes the place of one with the same address. */
+      /** A new site takes the place of a complete one with the same address. */
       replacesSameAddress: boolean;
       build: (existing: WordPressInstanceSettings | undefined) => WordPressInstanceSettings;
     },
@@ -460,7 +463,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
             : [
                 next,
                 ...instances.filter(
-                  (_, index) => !input.replacesSameAddress || parsed[index].siteUrl !== next.siteUrl,
+                  (_, index) =>
+                    !input.replacesSameAddress ||
+                    !isComplete(parsed[index]) ||
+                    parsed[index].siteUrl !== next.siteUrl,
                 ),
               ],
       };
@@ -660,13 +666,20 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     } satisfies WordPressInstanceSettings;
   }
 
+  /** A site that is not complete is not listed. */
+  function isComplete(instance: WordPressInstanceSettings) {
+    return Boolean(
+      instance.id && instance.name && instance.siteUrl && instance.username && instance.applicationPassword,
+    );
+  }
+
   function getWordPressAPISettings() {
     const settings = readSettings();
     return {
       instances: Array.isArray(settings.instances)
         ? settings.instances
             .map(parseInstance)
-            .filter((instance) => instance.id && instance.name && instance.siteUrl && instance.username && instance.applicationPassword)
+            .filter(isComplete)
         : [],
       loggingEnabled: settings.loggingEnabled ?? true,
     } satisfies WordPressAPISettings;
@@ -874,9 +887,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       build: (existing) => {
         // Only what was checked is saved: the site is still there, and a save without a password has the stored one.
         if (known && (!existing || (!enteredPassword && existing.applicationPassword !== applicationPassword))) {
-          throw new Error(
-            "The WordPress site was not saved, because it was changed or removed in the meantime. Try again.",
-          );
+          throw new Error(CHANGED_MEANWHILE);
         }
         return {
           id: instanceId,
@@ -978,7 +989,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const timestamp = new Date().toISOString();
     const newId = input.id?.trim() || randomUUID();
     const nextInstance = storeInstance(settingsChanger(), {
-      isThisSite: (instance) => (input.id ? instance.id === input.id : instance.siteUrl === siteUrl),
+      isThisSite: (instance) =>
+        input.id ? instance.id === input.id : isComplete(instance) && instance.siteUrl === siteUrl,
       replacesSameAddress: true,
       build: (existing) => ({
         id: existing?.id || newId,
@@ -1026,6 +1038,9 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     runBy?: string;
   }) {
     const changeSettings = settingsChanger();
+    const isThisSite = (instance: WordPressInstanceSettings) => instance.connectionId === input.connectionId;
+    const { instances } = readSettings();
+    const known = Array.isArray(instances) && instances.map(parseInstance).some(isThisSite);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1058,27 +1073,30 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const timestamp = new Date().toISOString();
     const newId = randomUUID();
     return storeInstance(changeSettings, {
-      isThisSite: (instance) => instance.connectionId === input.connectionId,
+      isThisSite,
       replacesSameAddress: true,
-      build: (existing) => ({
-        id: existing?.id || newId,
-        name: validated.detectedSiteTitle || validated.siteUrl,
-        siteUrl: validated.siteUrl,
-        username: credentials.username,
-        applicationPassword: credentials.password,
-        providerConfigKey: input.providerConfigKey,
-        connectionId: input.connectionId,
-        lastValidatedAt: timestamp,
-        createdAt: existing?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        // Nango re-save path NEVER receives blogConnectorId (Nango knows nothing
-        // about Cinatra's connector bindings). Preserve the existing value
-        // unconditionally; otherwise a disconnect→reconnect flow would silently
-        // drop the operator's site-connector binding and re-route the live site to
-        // the generic path.
-        blogConnectorId: existing?.blogConnectorId,
-        ...(completeBinding(existing) ?? completeBinding(input)),
-      }),
+      build: (existing) => {
+        if (known && !existing) throw new Error(CHANGED_MEANWHILE);
+        return {
+          id: existing?.id || newId,
+          name: validated.detectedSiteTitle || validated.siteUrl,
+          siteUrl: validated.siteUrl,
+          username: credentials.username,
+          applicationPassword: credentials.password,
+          providerConfigKey: input.providerConfigKey,
+          connectionId: input.connectionId,
+          lastValidatedAt: timestamp,
+          createdAt: existing?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+          // Nango re-save path NEVER receives blogConnectorId (Nango knows nothing
+          // about Cinatra's connector bindings). Preserve the existing value
+          // unconditionally; otherwise a disconnect→reconnect flow would silently
+          // drop the operator's site-connector binding and re-route the live site to
+          // the generic path.
+          blogConnectorId: existing?.blogConnectorId,
+          ...(completeBinding(existing) ?? completeBinding(input)),
+        };
+      },
     });
   }
 

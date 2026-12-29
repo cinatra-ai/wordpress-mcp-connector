@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Fixed: a save of one setting or one site keeps the settings and sites beside it as they are stored at that moment. A site that is changed or removed in the meantime can refuse the save. This needs a Cinatra version whose settings service has `update`.
+- Fixed: a save of one setting or one site keeps the settings and sites beside it as they are stored at that moment. A save can be refused when its site was changed or removed in the meantime. This needs a Cinatra version whose settings service has `update`.
 
 - Changed: on the setup page "Connect site" stands at the right end, a connected site has a green plug beside its name instead of the label "Connected", and "Open admin" shows that it opens another website.
 
