@@ -125,7 +125,7 @@ describe("WordPressNangoConnectCard place of the button (cinatra#8417)", () => {
     document.body.appendChild(container);
     await render(container);
     const row = container.firstElementChild!.lastElementChild!;
-    expect(row.className).toContain("justify-end");
+    expect([...row.classList]).toEqual(expect.arrayContaining(["flex", "justify-end"]));
     expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Connect site"]);
   });
 });

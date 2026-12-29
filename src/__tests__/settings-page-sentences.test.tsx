@@ -239,7 +239,9 @@ describe("the card of a connected site (cinatra#8417)", () => {
     const { header } = await siteCard([]);
     const link = [...header.querySelectorAll("a")].find((a) => a.textContent === "Open admin")!;
     expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.lastElementChild?.tagName.toLowerCase()).toBe("svg");
-    expect(link.lastElementChild!.classList).toContain("lucide-external-link");
+    const arrow = link.querySelector("svg.lucide-external-link");
+    expect(arrow).not.toBeNull();
+    // The last node of all, so the words count too.
+    expect(link.lastChild).toBe(arrow);
   });
 });
