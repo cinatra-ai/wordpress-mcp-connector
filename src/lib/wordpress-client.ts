@@ -194,10 +194,12 @@ export type InstallCatalogPluginOutcome =
 // ANY host SDK it can meet during skew).
 // ---------------------------------------------------------------------------
 
-/** The generic host connector-config KV service (`@cinatra-ai/host:connector-config`). */
+/** The generic host connector-config KV service (`@cinatra-ai/host:connector-config`).
+ * `update` applies a change to the row as it is stored at that moment and may run
+ * it more than once, so a change only computes. Without `update` a save fails. */
 type HostConnectorConfigShape = {
   read<T>(connectorId: string, fallback: T): T;
-  write(connectorId: string, value: unknown): void;
+  update?(connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>): void;
 };
 
 /** The members of the `nango-system` capability surface this client uses
@@ -415,8 +417,56 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     return connectorConfig().read<WordPressAPISettings>("wordpress", { instances: [] });
   }
 
-  function writeSettings(value: WordPressAPISettings) {
-    connectorConfig().write("wordpress", value);
+  /**
+   * Answers how to change settings on the row as it is stored at that moment;
+   * the settings and sites beside the changed ones stay as they are. A save that
+   * calls the site or Nango takes this first, so a host without `update` refuses
+   * it at once.
+   */
+  function settingsChanger() {
+    const config = connectorConfig();
+    if (typeof config.update !== "function") {
+      throw new Error(
+        "The WordPress settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
+      );
+    }
+    return (change: (instances: WordPressInstanceSettings[]) => Partial<WordPressAPISettings>) =>
+      config.update?.("wordpress", (stored) => ({
+        ...stored,
+        ...change(Array.isArray(stored.instances) ? (stored.instances as WordPressInstanceSettings[]) : []),
+      }));
+  }
+
+  /** Puts one site into the stored list, at its place or in front, and answers it. */
+  function storeInstance(
+    changeSettings: ReturnType<typeof settingsChanger>,
+    input: {
+      isThisSite: (instance: WordPressInstanceSettings) => boolean;
+      /** A new site takes the place of one with the same address. */
+      replacesSameAddress: boolean;
+      build: (existing: WordPressInstanceSettings | undefined) => WordPressInstanceSettings;
+    },
+  ): WordPressInstanceSettings {
+    let saved: WordPressInstanceSettings | undefined;
+    changeSettings((instances) => {
+      const parsed = instances.map(parseInstance);
+      const place = parsed.findIndex(input.isThisSite);
+      const next = input.build(parsed[place]);
+      saved = next;
+      return {
+        instances:
+          place >= 0
+            ? instances.with(place, next)
+            : [
+                next,
+                ...instances.filter(
+                  (_, index) => !input.replacesSameAddress || parsed[index].siteUrl !== next.siteUrl,
+                ),
+              ],
+      };
+    });
+    if (!saved) throw new Error("The WordPress site was not saved.");
+    return saved;
   }
 
   function isWordPressLoggingEnabled() {
@@ -589,29 +639,33 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     return value?.raw?.trim() || value?.rendered?.trim() || "";
   }
 
+  function parseInstance(instance: WordPressInstanceSettings) {
+    return {
+      id: String(instance.id ?? ""),
+      name: String(instance.name ?? "").trim(),
+      siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
+      username: String(instance.username ?? "").trim(),
+      applicationPassword: String(instance.applicationPassword ?? "").trim(),
+      providerConfigKey: typeof instance.providerConfigKey === "string" ? instance.providerConfigKey.trim() || undefined : undefined,
+      connectionId: typeof instance.connectionId === "string" ? instance.connectionId.trim() || undefined : undefined,
+      lastValidatedAt: typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
+      createdAt: typeof instance.createdAt === "string" ? instance.createdAt : new Date().toISOString(),
+      updatedAt: typeof instance.updatedAt === "string" ? instance.updatedAt : new Date().toISOString(),
+      // Optional vendor-scoped blog-connector binding.
+      // Persisted as part of the wordpress connector_config JSON blob.
+      blogConnectorId: typeof instance.blogConnectorId === "string" ? instance.blogConnectorId.trim() || undefined : undefined,
+      // Optional multi-tenant install→org binding (cinatra#274).
+      orgId: typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
+      runBy: typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
+    } satisfies WordPressInstanceSettings;
+  }
+
   function getWordPressAPISettings() {
     const settings = readSettings();
     return {
       instances: Array.isArray(settings.instances)
         ? settings.instances
-            .map((instance) => ({
-              id: String(instance.id ?? ""),
-              name: String(instance.name ?? "").trim(),
-              siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
-              username: String(instance.username ?? "").trim(),
-              applicationPassword: String(instance.applicationPassword ?? "").trim(),
-              providerConfigKey: typeof instance.providerConfigKey === "string" ? instance.providerConfigKey.trim() || undefined : undefined,
-              connectionId: typeof instance.connectionId === "string" ? instance.connectionId.trim() || undefined : undefined,
-              lastValidatedAt: typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
-              createdAt: typeof instance.createdAt === "string" ? instance.createdAt : new Date().toISOString(),
-              updatedAt: typeof instance.updatedAt === "string" ? instance.updatedAt : new Date().toISOString(),
-              // Optional vendor-scoped blog-connector binding.
-              // Persisted as part of the wordpress connector_config JSON blob.
-              blogConnectorId: typeof instance.blogConnectorId === "string" ? instance.blogConnectorId.trim() || undefined : undefined,
-              // Optional multi-tenant install→org binding (cinatra#274).
-              orgId: typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
-              runBy: typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
-            }))
+            .map(parseInstance)
             .filter((instance) => instance.id && instance.name && instance.siteUrl && instance.username && instance.applicationPassword)
         : [],
       loggingEnabled: settings.loggingEnabled ?? true,
@@ -791,9 +845,12 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     orgId?: string;
     runBy?: string;
   }) {
-    const current = getWordPressAPISettings();
-    const existing = input.id ? current.instances.find((instance) => instance.id === input.id) : null;
-    const applicationPassword = input.applicationPassword?.trim() || existing?.applicationPassword || "";
+    const changeSettings = settingsChanger();
+    const enteredPassword = input.applicationPassword?.trim();
+    const applicationPassword =
+      enteredPassword ||
+      (input.id && getWordPressAPISettings().instances.find((instance) => instance.id === input.id)?.applicationPassword) ||
+      "";
 
     if (!applicationPassword) {
       throw new Error("Enter an application password to continue.");
@@ -807,46 +864,39 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
 
     const timestamp = new Date().toISOString();
     const instanceId = input.id?.trim() || randomUUID();
-    const nextBlogConnectorId =
-      input.blogConnectorId !== undefined
-        ? (input.blogConnectorId.trim() || undefined)
-        : existing?.blogConnectorId;
     // Multi-tenant install→org binding (cinatra#274). Treat {orgId, runBy} as an
     // ATOMIC unit: only adopt the supplied binding when BOTH are present (never
     // mix a new runBy with a stale orgId, e.g. a session with no active org);
     // otherwise preserve the existing pair unchanged. A new row with an
     // incomplete supplied binding simply has no binding.
     const suppliedBinding = completeBinding(input);
-    const nextOrgId = suppliedBinding?.orgId ?? existing?.orgId;
-    const nextRunBy = suppliedBinding?.runBy ?? existing?.runBy;
-    const nextInstance: WordPressInstanceSettings = {
-      id: instanceId,
-      name: validated.detectedSiteTitle || validated.siteUrl,
-      siteUrl: validated.siteUrl,
-      username: input.username.trim(),
-      applicationPassword,
-      providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: existing?.connectionId ?? instanceId,
-      lastValidatedAt: timestamp,
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      // Preserve site-specific blog-connector binding across edit-save (when
-      // caller doesn't pass an override, inherit from existing). Without this,
-      // the JSON-blob save path would silently drop the field on every edit.
-      blogConnectorId: nextBlogConnectorId,
-      // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
-      // suppliedBinding above): a complete supplied pair sets it; otherwise the
-      // existing pair is inherited unchanged so an edit-without-session never
-      // drops — nor half-overwrites — a captured binding.
-      orgId: nextOrgId,
-      runBy: nextRunBy,
-    };
-
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: existing
-        ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances],
+    const nextInstance = storeInstance(changeSettings, {
+      isThisSite: (instance) => Boolean(input.id) && instance.id === input.id,
+      replacesSameAddress: false,
+      build: (existing) => ({
+        id: instanceId,
+        name: validated.detectedSiteTitle || validated.siteUrl,
+        siteUrl: validated.siteUrl,
+        username: input.username.trim(),
+        // A save without a password keeps the one that is stored at that moment.
+        applicationPassword: enteredPassword || existing?.applicationPassword || applicationPassword,
+        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+        connectionId: existing?.connectionId ?? instanceId,
+        lastValidatedAt: timestamp,
+        createdAt: existing?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        // Preserve site-specific blog-connector binding across edit-save (when
+        // caller doesn't pass an override, inherit from existing). Without this,
+        // the JSON-blob save path would silently drop the field on every edit.
+        blogConnectorId:
+          input.blogConnectorId !== undefined ? input.blogConnectorId.trim() || undefined : existing?.blogConnectorId,
+        // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
+        // suppliedBinding above): a complete supplied pair sets it; otherwise the
+        // existing pair is inherited unchanged so an edit-without-session never
+        // drops — nor half-overwrites — a captured binding.
+        orgId: suppliedBinding?.orgId ?? existing?.orgId,
+        runBy: suppliedBinding?.runBy ?? existing?.runBy,
+      }),
     });
 
     await syncWordPressInstanceToNango(nextInstance).catch((err) => {
@@ -920,36 +970,28 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       throw new Error("Enter a WordPress username to continue.");
     }
 
-    const current = getWordPressAPISettings();
-    const existing = input.id
-      ? current.instances.find((instance) => instance.id === input.id)
-      : current.instances.find((instance) => instance.siteUrl === siteUrl);
-
     const timestamp = new Date().toISOString();
-    const instanceId = input.id?.trim() || existing?.id || randomUUID();
-    const nextInstance: WordPressInstanceSettings = {
-      id: instanceId,
-      name: input.name?.trim() || existing?.name || siteUrl,
-      siteUrl,
-      username,
-      applicationPassword,
-      providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: existing?.connectionId ?? instanceId,
-      // lastValidatedAt intentionally omitted — this row was NOT network-validated.
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      blogConnectorId: existing?.blogConnectorId,
-      // Preserve any existing multi-tenant install→org binding (cinatra#274).
-      // This recovery persist has no session, so it never sets a new binding.
-      orgId: existing?.orgId,
-      runBy: existing?.runBy,
-    };
-
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: existing
-        ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances.filter((instance) => instance.siteUrl !== nextInstance.siteUrl)],
+    const newId = input.id?.trim() || randomUUID();
+    const nextInstance = storeInstance(settingsChanger(), {
+      isThisSite: (instance) => (input.id ? instance.id === input.id : instance.siteUrl === siteUrl),
+      replacesSameAddress: true,
+      build: (existing) => ({
+        id: existing?.id || newId,
+        name: input.name?.trim() || existing?.name || siteUrl,
+        siteUrl,
+        username,
+        applicationPassword,
+        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+        connectionId: existing?.connectionId ?? (existing?.id || newId),
+        // lastValidatedAt intentionally omitted — this row was NOT network-validated.
+        createdAt: existing?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        blogConnectorId: existing?.blogConnectorId,
+        // Preserve any existing multi-tenant install→org binding (cinatra#274).
+        // This recovery persist has no session, so it never sets a new binding.
+        orgId: existing?.orgId,
+        runBy: existing?.runBy,
+      }),
     });
 
     // Best-effort: let content writes resolve auth through Nango. Never throws.
@@ -978,9 +1020,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     orgId?: string;
     runBy?: string;
   }) {
-    const current = getWordPressAPISettings();
-    const existing = current.instances.find((instance) => instance.connectionId === input.connectionId);
-    const binding = completeBinding(existing) ?? completeBinding(input);
+    const changeSettings = settingsChanger();
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1011,46 +1051,41 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       applicationPassword: credentials.password,
     });
     const timestamp = new Date().toISOString();
-    const nextInstance: WordPressInstanceSettings = {
-      id: existing?.id ?? randomUUID(),
-      name: validated.detectedSiteTitle || validated.siteUrl,
-      siteUrl: validated.siteUrl,
-      username: credentials.username,
-      applicationPassword: credentials.password,
-      providerConfigKey: input.providerConfigKey,
-      connectionId: input.connectionId,
-      lastValidatedAt: timestamp,
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      // Nango re-save path NEVER receives blogConnectorId (Nango knows nothing
-      // about Cinatra's connector bindings). Preserve the existing value
-      // unconditionally; otherwise a disconnect→reconnect flow would silently
-      // drop the operator's site-connector binding and re-route the live site to
-      // the generic path.
-      blogConnectorId: existing?.blogConnectorId,
-      ...binding,
-    };
-
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: existing
-        ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances.filter((instance) => instance.siteUrl !== nextInstance.siteUrl)],
+    const newId = randomUUID();
+    return storeInstance(changeSettings, {
+      isThisSite: (instance) => instance.connectionId === input.connectionId,
+      replacesSameAddress: true,
+      build: (existing) => ({
+        id: existing?.id || newId,
+        name: validated.detectedSiteTitle || validated.siteUrl,
+        siteUrl: validated.siteUrl,
+        username: credentials.username,
+        applicationPassword: credentials.password,
+        providerConfigKey: input.providerConfigKey,
+        connectionId: input.connectionId,
+        lastValidatedAt: timestamp,
+        createdAt: existing?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        // Nango re-save path NEVER receives blogConnectorId (Nango knows nothing
+        // about Cinatra's connector bindings). Preserve the existing value
+        // unconditionally; otherwise a disconnect→reconnect flow would silently
+        // drop the operator's site-connector binding and re-route the live site to
+        // the generic path.
+        blogConnectorId: existing?.blogConnectorId,
+        ...(completeBinding(existing) ?? completeBinding(input)),
+      }),
     });
-
-    return nextInstance;
   }
 
   async function deleteWordPressInstance(instanceId: string) {
-    const current = getWordPressAPISettings();
-    const existing = current.instances.find((instance) => instance.id === instanceId);
+    const changeSettings = settingsChanger();
+    const existing = getWordPressAPISettings().instances.find((instance) => instance.id === instanceId);
     if (existing?.providerConfigKey && existing.connectionId) {
       await nango().deleteNangoConnection(existing.providerConfigKey, existing.connectionId);
     }
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: current.instances.filter((instance) => instance.id !== instanceId),
-    });
+    changeSettings((instances) => ({
+      instances: instances.filter((instance) => parseInstance(instance).id !== instanceId),
+    }));
   }
 
   /**
@@ -1058,36 +1093,25 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
    * `saveWordPressInstance` requires the
    * application password (and re-validates the connection over the network),
    * so the WordPress connection UI's connector-selector cannot reuse it.
-   * This writes the `connector_config:wordpress` blob DIRECTLY (same
-   * lossless JSON-blob storage; no schema migration, no network call).
+   * This changes one field of one stored site (no network call).
    * Pass `connectorId === ""` (or "default") to clear the binding back to
    * the generic path.
    */
   function setWordPressInstanceBlogConnector(instanceId: string, connectorId: string): void {
-    const current = getWordPressAPISettings();
     const normalized = connectorId.trim();
     const next =
       normalized && normalized !== "default" ? normalized : undefined;
-    let found = false;
-    const instances = current.instances.map((instance) => {
-      if (instance.id !== instanceId) return instance;
-      found = true;
-      return { ...instance, blogConnectorId: next };
-    });
-    if (!found) {
-      throw new Error(`WordPress instance "${instanceId}" not found.`);
-    }
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances,
+    settingsChanger()((instances) => {
+      const place = instances.findIndex((instance) => parseInstance(instance).id === instanceId);
+      if (place < 0) {
+        throw new Error(`WordPress instance "${instanceId}" not found.`);
+      }
+      return { instances: instances.with(place, { ...instances[place], blogConnectorId: next }) };
     });
   }
 
   async function saveWordPressLoggingSettings(enabled: boolean) {
-    writeSettings({
-      ...readSettings(),
-      loggingEnabled: enabled,
-    });
+    settingsChanger()(() => ({ loggingEnabled: enabled }));
   }
 
   async function listWordPressInstances() {
