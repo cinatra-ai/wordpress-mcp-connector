@@ -600,6 +600,18 @@ export function register(ctx: ExtensionHostContext): void {
     impl: buildWordPressInstanceAdminProvider(wordpressClient),
   });
 
+  // The host's Telemetry page reads and saves the API logging setting of a
+  // connector through this capability, by its id. It carries nothing else, so
+  // this connector is no model provider.
+  ctx.capabilities.registerProvider("llm-provider-surface", {
+    packageName: PACKAGE_NAME,
+    impl: {
+      providerId: "wordpress",
+      getLoggingSettings: () => wordpressClient.getWordPressLoggingSettings(),
+      saveLoggingSettings: (enabled: boolean) => wordpressClient.saveWordPressLoggingSettings(enabled),
+    },
+  });
+
   // cinatra#4520: the core change that moves this connector's pin removes
   // core's WordPress handler. While both run, the second save matches the
   // connectionId and updates the same instance row without creating another.

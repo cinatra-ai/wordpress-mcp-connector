@@ -750,6 +750,32 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     expect((admin.getAPIStatus as () => { status: string })().status).toBe("not_connected");
   });
 
+  it("offers only its logging setting to the Telemetry page: a save is read back and keeps the sites", async () => {
+    const store: Record<string, unknown> = { wordpress: { instances: [{ id: "site-1", name: "Site", siteUrl: "https://site.example", username: "ada" }] } };
+    const { registerProvider } = activateCapturing({
+      "@cinatra-ai/host:connector-config": {
+        read: <T,>(id: string, fallback: T): T => (store[id] as T) ?? fallback,
+        write: (id: string, value: unknown) => {
+          store[id] = value;
+        },
+      },
+    });
+    const impl = registeredImpl(registerProvider, "llm-provider-surface") as {
+      getLoggingSettings: () => { enabled: boolean };
+      saveLoggingSettings: (enabled: boolean) => Promise<void>;
+    };
+    // Nothing of a model provider: no models, no connection, no key.
+    expect(impl).toEqual({ providerId: "wordpress", getLoggingSettings: expect.any(Function), saveLoggingSettings: expect.any(Function) });
+
+    // On while nothing is stored.
+    expect(impl.getLoggingSettings().enabled).toBe(true);
+    for (const enabled of [false, true]) {
+      await impl.saveLoggingSettings(enabled);
+      expect(impl.getLoggingSettings().enabled).toBe(enabled);
+      expect(store.wordpress).toMatchObject({ loggingEnabled: enabled, instances: [{ id: "site-1" }] });
+    }
+  });
+
   it("the deps slot PREFERS the host-published provider over the connector's own same-id registration (no self-shadow)", () => {
     const hostGetAPIStatus = vi.fn(() => ({ status: "connected" as const, detail: "host" }));
     const resolveProviders = vi.fn((capability: string) => {
