@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Changed: on the setup page "Connect site" stands at the right end, a connected site has a green plug beside its name instead of the label "Connected", and "Open admin" shows that it opens another website.
+
 - Added: the connector offers its API logging setting under the capability `llm-provider-surface`, so the host's Telemetry page can switch it.
 
 - refactor: the connector starts no agent. The code that passed a content edit to an agent was called by nobody and is removed, with the exports `./widget-chat-tool` and `./mcp-relay` and the setting `content_editor_a2a_url`
