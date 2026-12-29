@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ExternalLinkIcon } from "lucide-react";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 import {
   Badge,
@@ -17,9 +18,9 @@ import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 // narrower right = the connection(s) status card (§II).
 import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";
 // The shared connection parts of §II "Multiple connections": the status card
-// of the Setup tab, the list of the Connections tab and its status badge.
+// of the Setup tab, the list of the Connections tab and the connected plug.
 import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
-import { ConnectionStatusBadge } from "@cinatra-ai/sdk-ui/connection-status-badge";
+import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 import { ConnectionsList } from "@cinatra-ai/sdk-ui/connections-list";
 // Shared design-system Tabs primitive (cinatra-ai/cinatra#1103) — own subpath
 // only, deliberately NOT re-exported from `/marketplace` (route-graph
@@ -302,23 +303,30 @@ function WordPressConnectionsSection({
           <Card key={instance.id}>
             <CardHeader className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
-                <CardTitle role="heading" aria-level={3}>
-                  {instance.name}
-                </CardTitle>
+                <div className="flex items-center gap-2">
+                  <CardTitle role="heading" aria-level={3}>
+                    {instance.name}
+                  </CardTitle>
+                  {/* A site with a problem says so in words and has no plug. */}
+                  {connectionBadge.variant === "warning" ? null : (
+                    <Badge variant="success" role="img" aria-label="Connected" className="size-5 shrink-0 p-0">
+                      <PlugConnected aria-hidden="true" />
+                    </Badge>
+                  )}
+                </div>
                 <p className="mt-[3px] font-mono text-xs break-all text-muted-foreground">
                   {instance.siteUrl}
                 </p>
                 <CardDescription className="mt-1">Username: {instance.username}</CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                {connectionBadge.variant === "success" ? (
-                  <ConnectionStatusBadge status="connected" label={connectionBadge.label} />
-                ) : (
+                {connectionBadge.variant === "success" ? null : (
                   <Badge variant={connectionBadge.variant}>{connectionBadge.label}</Badge>
                 )}
                 <Button asChild variant="outline">
                   <Link href={`${instance.siteUrl}/wp-admin/`} target="_blank" rel="noreferrer">
                     Open admin
+                    <ExternalLinkIcon data-icon="inline-end" aria-hidden="true" />
                   </Link>
                 </Button>
                 <WordPressDisconnectButton instanceId={instance.id} />

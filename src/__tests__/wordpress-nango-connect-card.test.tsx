@@ -118,6 +118,18 @@ function clickConnect(container: HTMLDivElement) {
   });
 }
 
+describe("WordPressNangoConnectCard place of the button (cinatra#8417)", () => {
+  // Catches: the button at the left end.
+  it("ends the form with Connect site at the right end", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    await render(container);
+    const row = container.firstElementChild!.lastElementChild!;
+    expect(row.className).toContain("justify-end");
+    expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Connect site"]);
+  });
+});
+
 describe("WordPressNangoConnectCard connect window", () => {
   it("passes the settings, applies the session token and saves the connected site", async () => {
     const container = document.createElement("div");

@@ -193,3 +193,53 @@ describe("the connections", () => {
     expect(page.querySelector('[data-slot="connection-status-card"] button')).toBeNull();
   });
 });
+
+describe("the card of a connected site (cinatra#8417)", () => {
+  const server = (lastStatus: string | null) => ({
+    serverId: "s-1",
+    source: "default",
+    status: "enrolled",
+    label: "Default",
+    serverVersion: null,
+    restPath: "/mcp",
+    lastStatus,
+    lastStatusAt: null,
+  });
+  const siteCard = async (servers: unknown[] | null) => {
+    const page = await renderWith(servers === null ? {} : { listInstanceServers: async () => servers });
+    // The list stands in the tab "Connections"; Radix keeps the panel mounted.
+    const heading = [...page.querySelectorAll('[role="heading"]')].find((h) => h.textContent === "Site 0")!;
+    const header = heading.closest('[data-slot="card-header"]')!;
+    return { heading, header, plug: header.querySelector('[role="img"]') };
+  };
+
+  // Catches: a plug on a site with a problem, a lost word, and "Connected" beside its plug.
+  it.each([
+    ["a host without the server list", null, true, null],
+    ["a server that answers", [server("registered")], true, null],
+    ["no server", [], true, "No MCP servers enrolled"],
+    ["a server not checked yet", [server(null)], true, "Connected — health unverified"],
+    ["a server that cannot be reached", [server("unreachable")], false, "Unreachable"],
+    ["a refused sign-in", [server("auth_error")], false, "Authentication error"],
+  ])("%s: the plug and the words", async (_name, servers, plugged, words) => {
+    const { heading, header, plug } = await siteCard(servers);
+    expect(plug?.getAttribute("aria-label") ?? null).toBe(plugged ? "Connected" : null);
+    if (plug) {
+      expect(plug.parentElement).toBe(heading.parentElement);
+      expect(plug.querySelector("svg")!.classList).toContain("lucide-plug-connected");
+      expect(plug.textContent).toBe("");
+    }
+    const badges = [...header.querySelectorAll('[data-slot="badge"]')].filter((badge) => badge !== plug);
+    expect(badges.map((badge) => badge.textContent)).toEqual(words === null ? [] : [words]);
+    expect(header.querySelector('[data-slot="connection-status-badge"]')).toBeNull();
+  });
+
+  // Catches: a missing arrow, or one before the words.
+  it("Open admin ends with the arrow for an outside page", async () => {
+    const { header } = await siteCard([]);
+    const link = [...header.querySelectorAll("a")].find((a) => a.textContent === "Open admin")!;
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(link.lastElementChild!.classList).toContain("lucide-external-link");
+  });
+});
