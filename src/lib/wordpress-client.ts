@@ -847,10 +847,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const changeSettings = settingsChanger();
     const enteredPassword = input.applicationPassword?.trim();
-    const applicationPassword =
-      enteredPassword ||
-      (input.id && getWordPressAPISettings().instances.find((instance) => instance.id === input.id)?.applicationPassword) ||
-      "";
+    const known = input.id ? readWordPressInstanceById(input.id) : null;
+    const applicationPassword = enteredPassword || known?.applicationPassword || "";
 
     if (!applicationPassword) {
       throw new Error("Enter an application password to continue.");
@@ -873,30 +871,37 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const nextInstance = storeInstance(changeSettings, {
       isThisSite: (instance) => Boolean(input.id) && instance.id === input.id,
       replacesSameAddress: false,
-      build: (existing) => ({
-        id: instanceId,
-        name: validated.detectedSiteTitle || validated.siteUrl,
-        siteUrl: validated.siteUrl,
-        username: input.username.trim(),
-        // A save without a password keeps the one that is stored at that moment.
-        applicationPassword: enteredPassword || existing?.applicationPassword || applicationPassword,
-        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? instanceId,
-        lastValidatedAt: timestamp,
-        createdAt: existing?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        // Preserve site-specific blog-connector binding across edit-save (when
-        // caller doesn't pass an override, inherit from existing). Without this,
-        // the JSON-blob save path would silently drop the field on every edit.
-        blogConnectorId:
-          input.blogConnectorId !== undefined ? input.blogConnectorId.trim() || undefined : existing?.blogConnectorId,
-        // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
-        // suppliedBinding above): a complete supplied pair sets it; otherwise the
-        // existing pair is inherited unchanged so an edit-without-session never
-        // drops — nor half-overwrites — a captured binding.
-        orgId: suppliedBinding?.orgId ?? existing?.orgId,
-        runBy: suppliedBinding?.runBy ?? existing?.runBy,
-      }),
+      build: (existing) => {
+        // Only what was checked is saved: the site is still there, and a save without a password has the stored one.
+        if (known && (!existing || (!enteredPassword && existing.applicationPassword !== applicationPassword))) {
+          throw new Error(
+            "The WordPress site was not saved, because it was changed or removed in the meantime. Try again.",
+          );
+        }
+        return {
+          id: instanceId,
+          name: validated.detectedSiteTitle || validated.siteUrl,
+          siteUrl: validated.siteUrl,
+          username: input.username.trim(),
+          applicationPassword,
+          providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+          connectionId: existing?.connectionId ?? instanceId,
+          lastValidatedAt: timestamp,
+          createdAt: existing?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+          // Preserve site-specific blog-connector binding across edit-save (when
+          // caller doesn't pass an override, inherit from existing). Without this,
+          // the JSON-blob save path would silently drop the field on every edit.
+          blogConnectorId:
+            input.blogConnectorId !== undefined ? input.blogConnectorId.trim() || undefined : existing?.blogConnectorId,
+          // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
+          // suppliedBinding above): a complete supplied pair sets it; otherwise the
+          // existing pair is inherited unchanged so an edit-without-session never
+          // drops — nor half-overwrites — a captured binding.
+          orgId: suppliedBinding?.orgId ?? existing?.orgId,
+          runBy: suppliedBinding?.runBy ?? existing?.runBy,
+        };
+      },
     });
 
     await syncWordPressInstanceToNango(nextInstance).catch((err) => {

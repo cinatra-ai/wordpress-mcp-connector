@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Fixed: a save of one setting or one site keeps the settings and sites beside it as they are stored at that moment. This needs a Cinatra version whose settings service has `update`.
+- Fixed: a save of one setting or one site keeps the settings and sites beside it as they are stored at that moment. A site that is changed or removed in the meantime can refuse the save. This needs a Cinatra version whose settings service has `update`.
 
 - Added: the connector offers its API logging setting under the capability `llm-provider-surface`, so the host's Telemetry page can switch it.
 

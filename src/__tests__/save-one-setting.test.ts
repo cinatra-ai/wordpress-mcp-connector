@@ -40,6 +40,8 @@ const config = {
 };
 
 const deleteNangoConnection = vi.fn(async () => meanwhile?.());
+const getNangoCredentials = vi.fn(async () => ({ username: "made-up-user", password: "made-up-password" }));
+const getNangoConnection = vi.fn(async () => null);
 const askSite = vi.fn(async (url: string | URL) => {
   meanwhile?.();
   return Response.json(String(url).includes("/settings") ? { title: "Example site" } : { name: "Example user" });
@@ -51,8 +53,8 @@ function client(settings: unknown = config) {
     "nango-system": {
       isNangoConfigured: () => false,
       providerConfigKeys: { wordpress: "cinatra-wordpress" },
-      getNangoCredentials: async () => ({ username: "made-up-user", password: "made-up-password" }),
-      getNangoConnection: async () => null,
+      getNangoCredentials,
+      getNangoConnection,
       deleteNangoConnection,
     },
   };
@@ -73,6 +75,8 @@ const CONNECTION = { siteUrl: "https://new.example", providerConfigKey: "cinatra
 beforeEach(() => {
   meanwhile = undefined;
   deleteNangoConnection.mockClear();
+  getNangoCredentials.mockClear();
+  getNangoConnection.mockClear();
   askSite.mockClear();
   read = { loggingEnabled: true, instances: [site("one")] };
   stored = structuredClone(read);
@@ -107,7 +111,6 @@ describe("saving one WordPress setting or site", () => {
 
   it("changing a site keeps the fields of it that are stored during the save", async () => {
     const newer = site("one", {
-      applicationPassword: "newer-made-up-password",
       blogConnectorId: "a-blog",
       orgId: "org-1",
       runBy: "user-1",
@@ -122,6 +125,36 @@ describe("saving one WordPress setting or site", () => {
     expect(siteUrl).toBe("https://moved.example");
   });
 
+  it.each([
+    ["another password", () => [site("two"), site("one", { applicationPassword: "newer-made-up-password" })]],
+    ["no such site any more", () => [site("two")]],
+  ])("changing a site without a password is refused when the row has %s by then", async (_what, now) => {
+    meanwhile = () => {
+      stored = { ...stored, instances: now() };
+    };
+    const change = { id: "one", siteUrl: "https://moved.example", username: "made-up-user" };
+    await expect(client().saveWordPressInstance(change)).rejects.toThrow("not saved");
+    expect(askSite).toHaveBeenCalled();
+    expect(sites()).toEqual(now());
+  });
+
+  it("changing a site with a password is refused when the site is removed by then", async () => {
+    meanwhile = () => {
+      stored = { ...stored, instances: [site("two")] };
+    };
+    await expect(client().saveWordPressInstance({ ...NEW_SITE, id: "one" })).rejects.toThrow("not saved");
+    expect(sites()).toEqual([site("two")]);
+  });
+
+  it("changing a site with a password stores the password of that save", async () => {
+    meanwhile = () => {
+      stored = { ...stored, instances: [site("one", { applicationPassword: "newer-made-up-password" })] };
+    };
+    await client().saveWordPressInstance({ ...NEW_SITE, id: "one", applicationPassword: "entered-made-up-password" });
+    expect(sites()).toHaveLength(1);
+    expect(sites()[0]).toMatchObject({ siteUrl: NEW_SITE.siteUrl, applicationPassword: "entered-made-up-password" });
+  });
+
   it("connecting a site again keeps its place and its binding as they are stored", async () => {
     const newer = site("one", { connectionId: "conn-new", blogConnectorId: "a-blog", orgId: "org-1", runBy: "user-1" });
     stored = { ...stored, instances: [site("two"), newer] };
@@ -133,7 +166,8 @@ describe("saving one WordPress setting or site", () => {
   it("connecting a site whose stored entry has no id gives it one", async () => {
     stored = { ...stored, instances: [site("two"), { ...site("one", { connectionId: "conn-new" }), id: undefined }] };
     const saved = await client().saveWordPressInstanceFromNangoConnection(CONNECTION);
-    expect(saved.id).not.toBe("");
+    expect(saved.id).toMatch(/\S/);
+    expect(sites()[1].id).toBe(saved.id);
     expect(sites()).toEqual([site("two"), JSON.parse(JSON.stringify(saved))]);
   });
 
@@ -172,6 +206,8 @@ describe("saving one WordPress setting or site", () => {
     await expect(older.persistLocalDevWordPressInstanceUnvalidated(local)).rejects.toThrow("not saved");
     expect(() => older.setWordPressInstanceBlogConnector("one", "a-blog")).toThrow("not saved");
     expect(askSite).not.toHaveBeenCalled();
+    expect(getNangoCredentials).not.toHaveBeenCalled();
+    expect(getNangoConnection).not.toHaveBeenCalled();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
     expect(stored).toBe(before);
   });
