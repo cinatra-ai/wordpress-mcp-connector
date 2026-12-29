@@ -87,7 +87,7 @@ beforeEach(() => {
   hasNango = false;
   deleteNangoConnection.mockClear();
   removeNangoConnectionRecord.mockReset();
-  importNangoConnection.mockClear();
+  importNangoConnection.mockReset();
   getNangoCredentials.mockClear();
   getNangoConnection.mockClear();
   askSite.mockClear();
@@ -174,6 +174,30 @@ describe("saving one WordPress setting or site", () => {
     expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "one"]]);
   });
 
+  it.each([
+    ["by its password", (settings: unknown) => client(settings).saveWordPressInstance({ ...NEW_SITE, id: "one" })],
+    ["for local development", (settings: unknown) => client(settings).persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "one" })],
+  ])("a site that is saved %s loses its old connection also when the row cannot be changed after the import", async (_way, save) => {
+    hasNango = true;
+    let failing = false;
+    importNangoConnection.mockImplementationOnce(async () => {
+      failing = true;
+    });
+    const update: typeof config.update = (key, change) => {
+      if (failing) {
+        failing = false;
+        throw new Error("made-up failure");
+      }
+      config.update(key, change);
+    };
+    const saved = await save({ ...config, update });
+    expect(failing).toBe(false);
+    expect(sites()).toEqual([asStored(saved)]);
+    expect(saved.siteUrl).not.toBe("https://one.example");
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
+    expect(stored).not.toHaveProperty("connectionsBeingRemoved");
+  });
+
   it("a failure to remove the old connection does not stop the save", async () => {
     hasNango = true;
     meanwhile = () => {
@@ -184,6 +208,55 @@ describe("saving one WordPress setting or site", () => {
     expect(sites()).toEqual([asStored(saved)]);
     expect(deleteNangoConnection).toHaveBeenCalled();
     expect(removeNangoConnectionRecord).toHaveBeenCalled();
+    expect(stored).not.toHaveProperty("connectionsBeingRemoved");
+    await client().deleteWordPressInstance("one");
+    expect(sites()).toEqual([]);
+  });
+
+  it.each([
+    ["by its password", () => client().saveWordPressInstance({ ...NEW_SITE, id: "one", siteUrl: "https://one.example" })],
+    ["for local development", () => client().persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "one" })],
+  ])("a password %s does not go to a connection that another entry has by then", async (way, save) => {
+    hasNango = true;
+    const one = way === "by its password" ? site("one") : site("one", { siteUrl: LOCAL.siteUrl });
+    const half = { id: "half", connectionId: "one" };
+    read = { ...read, instances: [one] };
+    stored = { ...stored, instances: [one, half] };
+    const saved = await save();
+    expect(saved.connectionId).not.toBe("one");
+    expect(importNangoConnection.mock.calls.map(([{ connectionId }]) => connectionId)).toEqual([saved.connectionId]);
+    expect(sites()).toEqual([asStored(saved), half]);
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("no site gets a connection while it is removed", async () => {
+    hasNango = true;
+    const connect = () => client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, siteUrl: "https://two.example", connectionId: "one" });
+    const refused: unknown[] = [];
+    removeNangoConnectionRecord.mockImplementation(async () => {
+      refused.push(await connect().catch((error: Error) => error.message));
+    });
+    const saved = await client().saveWordPressInstance({ ...NEW_SITE, id: "one" });
+    expect(refused).toEqual([expect.stringContaining("not saved")]);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [asStored(saved)] });
+    expect(await connect()).toMatchObject({ connectionId: "one" });
+  });
+
+  it("a note of another removal stays until that one is done", async () => {
+    stored = { ...stored, instances: [site("one"), site("one")], connectionsBeingRemoved: ["one", "another"] };
+    await client().deleteWordPressInstance("one");
+    expect(stored).toEqual({ loggingEnabled: true, instances: [], connectionsBeingRemoved: ["another", "one"] });
+  });
+
+  it("a connection that is made for a site which is gone by then is removed again", async () => {
+    hasNango = true;
+    importNangoConnection.mockImplementation(async () => {
+      stored = { ...stored, instances: [site("two")] };
+    });
+    const { connectionId } = await client().saveWordPressInstance(NEW_SITE);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", connectionId]]);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", connectionId]]);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("two")] });
   });
 
   it("the local development save sees that another entry has the id of the site as its connection", async () => {
@@ -263,7 +336,7 @@ describe("saving one WordPress setting or site", () => {
     ["a site", site("one", { connectionId: "conn-new" })],
     ["a site that is not complete", { id: "unfinished", connectionId: "conn-new" }],
   ])("connecting %s again is refused when it is removed by then", async (_what, known) => {
-    read = { ...read, instances: [site("two"), known] };
+    stored = { ...stored, instances: [site("two"), known] };
     meanwhile = () => {
       stored = { ...stored, instances: [site("two")] };
     };
@@ -273,11 +346,12 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it.each([
-    ["to another site", [site("one", { connectionId: "conn-new" })]],
-    ["to a site, and belonged to none before", [site("one")]],
-  ])("connecting a site is refused when its connection belongs %s by then", async (_what, before) => {
-    read = { ...read, instances: before };
-    const now = [site("two"), site("another", { connectionId: "conn-new" })];
+    ["to another site", [site("one", { connectionId: "conn-new" })], site("another", { connectionId: "conn-new" })],
+    ["to a site, and belonged to none before", [site("one")], site("another", { connectionId: "conn-new" })],
+    ["to a site that has it as its id", [site("one")], site("conn-new", { connectionId: undefined })],
+  ])("connecting a site is refused when its connection belongs %s by then", async (_what, before, owner) => {
+    stored = { ...stored, instances: before };
+    const now = [site("two"), owner];
     meanwhile = () => {
       stored = { ...stored, instances: now };
     };
@@ -286,14 +360,37 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it.each([
+    ["at first", ["conn-new"], []],
+    ["by then", [], ["conn-new"]],
+  ])("connecting a site is refused when its connection is being removed %s", async (_when, first, then) => {
+    stored = { ...stored, connectionsBeingRemoved: first };
+    meanwhile = () => {
+      stored = { ...stored, connectionsBeingRemoved: then };
+      read = structuredClone(stored);
+    };
+    await expect(client().saveWordPressInstanceFromNangoConnection(CONNECTION)).rejects.toThrow("not saved");
+    expect(sites()).toEqual([site("one")]);
+  });
+
+  it("connecting a site that has its id as its connection changes that site", async () => {
+    stored = { ...stored, instances: [site("one", { connectionId: undefined, blogConnectorId: "a-blog" })] };
+    const saved = await client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, connectionId: "one" });
+    expect(saved).toMatchObject({ id: "one", connectionId: "one", blogConnectorId: "a-blog" });
+    expect(sites()).toEqual([asStored(saved)]);
+  });
+
+  it.each([
     ["a new connection", () => client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, siteUrl: LOCAL.siteUrl })],
     ["the local development save", () => client().persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "new" })],
-  ])("%s at a stored address takes the place of the site there, and keeps one that is not complete", async (_way, save) => {
+  ])("%s at a stored address takes the place of the site there with its connection, and keeps one that is not complete", async (_way, save) => {
+    hasNango = true;
     const half = { id: "half", siteUrl: LOCAL.siteUrl, blogConnectorId: "a-blog" };
     stored = { ...stored, instances: [site("one"), site("same", { siteUrl: LOCAL.siteUrl }), half] };
     const saved = await save();
     expect(sites()).toEqual([asStored(saved), site("one"), half]);
     expect(saved.siteUrl).toBe(LOCAL.siteUrl);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "same"]]);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "same"]]);
   });
 
   it.each([
@@ -318,13 +415,26 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it("removing a site keeps a site that is stored during the removal", async () => {
+    hasNango = true;
+    stored = { ...stored, instances: [site("one"), site("two")] };
     meanwhile = () => {
-      stored = { ...stored, instances: [site("one"), site("two")] };
+      stored = { ...stored, instances: [...sites(), site("three")] };
     };
     await client().deleteWordPressInstance("one");
-    expect(deleteNangoConnection).toHaveBeenCalledWith("cinatra-wordpress", "one");
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
     expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "one"]]);
-    expect(sites()).toEqual([site("two")]);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("two"), site("three")] });
+  });
+
+  it("removing a site leaves a site that is saved with its id meanwhile, and the connection of that one", async () => {
+    hasNango = true;
+    let again: unknown;
+    removeNangoConnectionRecord.mockImplementationOnce(async () => {
+      again = await client().saveWordPressInstance({ ...NEW_SITE, id: "one" });
+    });
+    await client().deleteWordPressInstance("one");
+    expect(sites()).toEqual([asStored(again)]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
   });
 
   it("removing a site keeps a connection that another stored entry has too", async () => {

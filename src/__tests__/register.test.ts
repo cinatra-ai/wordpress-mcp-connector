@@ -697,7 +697,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       }]);
       expect(evict).toHaveBeenCalledTimes(1);
       expect(evict).toHaveBeenCalledWith("https://site.example");
-      expect(update.mock.invocationCallOrder[0]).toBeLessThan(evict.mock.invocationCallOrder[0]);
+      expect(update.mock.invocationCallOrder.at(-1)).toBeLessThan(evict.mock.invocationCallOrder[0]);
     });
 
     it("ignores other connectors without resolving services or sending requests", async () => {
@@ -716,10 +716,10 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(evict).not.toHaveBeenCalled();
     });
 
-    it("propagates a failed credential lookup without writing or evicting", async () => {
-      const { provider, update, evict } = setup(null);
+    it("propagates a failed credential lookup without storing a site or evicting", async () => {
+      const { provider, store, evict } = setup(null);
       await expect(provider.materialize(input)).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
-      expect(update).not.toHaveBeenCalled();
+      expect(store.wordpress.instances).toBeUndefined();
       expect(evict).not.toHaveBeenCalled();
     });
 
