@@ -677,10 +677,35 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     );
   }
 
-  /** Whether the row has such a site now, complete or not. */
-  function isStored(isThisSite: (instance: WordPressInstanceSettings) => boolean) {
+  /** Such a site as the row has it now, complete or not. */
+  function storedSite(isThisSite: (instance: WordPressInstanceSettings) => boolean) {
     const { instances } = readSettings();
-    return Array.isArray(instances) && instances.some((instance) => isThisSite(parseInstance(instance)));
+    return Array.isArray(instances) ? instances.map((instance) => parseInstance(instance)).find(isThisSite) : undefined;
+  }
+
+  /** Whether another entry has this connection, complete or not. An entry without a connection has its id as one. */
+  function isConnectionShared(instanceId: string, connectionId: string) {
+    return Boolean(storedSite((other) => other.id !== instanceId && (other.connectionId ?? other.id) === connectionId));
+  }
+
+  /** The connection a site had goes when it has another one now and no entry has the old one. A failure is only logged. */
+  async function removeConnectionBefore(before: WordPressInstanceSettings | undefined, now: WordPressInstanceSettings) {
+    const connectionId = before?.connectionId ?? before?.id;
+    if (!connectionId || connectionId === now.connectionId || isConnectionShared(now.id, connectionId)) return;
+    if (!nango().isNangoConfigured()) return;
+    await nango()
+      .deleteNangoConnection(before?.providerConfigKey ?? nango().providerConfigKeys.wordpress, connectionId)
+      .catch((err) => {
+        console.warn(
+          "[wordpress-api] The connection a site had before was not removed from Nango:",
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+  }
+
+  /** An entry without an id counts as an entry with an empty one, so an empty id names no site. */
+  function requireInstanceId(instanceId: string) {
+    if (!instanceId) throw new Error("Missing WordPress instance id.");
   }
 
   function getWordPressAPISettings() {
@@ -872,7 +897,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const enteredPassword = input.applicationPassword?.trim();
     const givenId = input.id?.trim();
     const isThisSite = (instance: WordPressInstanceSettings) => Boolean(givenId) && instance.id === givenId;
-    const known = isStored(isThisSite);
+    const known = storedSite(isThisSite);
     const listed = givenId ? readWordPressInstanceById(givenId) : null;
     const applicationPassword = enteredPassword || listed?.applicationPassword || "";
     // A stored password belongs to the stored address.
@@ -892,6 +917,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
 
     const timestamp = new Date().toISOString();
     const instanceId = givenId || randomUUID();
+    // A new address gets a connection of its own, and the row switches both together.
+    const ownConnectionId = givenId ? randomUUID() : instanceId;
+    const keepsConnection = Boolean(known) && !isConnectionShared(instanceId, known?.connectionId ?? instanceId);
+    let before: WordPressInstanceSettings | undefined;
     // Multi-tenant install→org binding (cinatra#274). Treat {orgId, runBy} as an
     // ATOMIC unit: only adopt the supplied binding when BOTH are present (never
     // mix a new runBy with a stale orgId, e.g. a session with no active org);
@@ -912,6 +941,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         ) {
           throw new Error(CHANGED_MEANWHILE);
         }
+        before = existing;
         return {
           id: instanceId,
           name: validated.detectedSiteTitle || validated.siteUrl,
@@ -919,7 +949,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           username: input.username.trim(),
           applicationPassword,
           providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-          connectionId: existing?.connectionId ?? instanceId,
+          connectionId:
+            keepsConnection && existing?.siteUrl === validated.siteUrl
+              ? (existing.connectionId ?? instanceId)
+              : ownConnectionId,
           lastValidatedAt: timestamp,
           createdAt: existing?.createdAt ?? timestamp,
           updatedAt: timestamp,
@@ -952,6 +985,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       );
       return null;
     });
+    await removeConnectionBefore(before, nextInstance);
 
     return nextInstance;
   }
@@ -1012,28 +1046,38 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const timestamp = new Date().toISOString();
     const givenId = input.id?.trim();
     const newId = givenId || randomUUID();
-    const nextInstance = storeInstance(settingsChanger(), {
+    const ownConnectionId = givenId ? randomUUID() : newId;
+    const isThisSite = (instance: WordPressInstanceSettings) =>
+      givenId ? instance.id === givenId : isComplete(instance) && instance.siteUrl === siteUrl;
+    const changeSettings = settingsChanger();
+    const known = storedSite(isThisSite);
+    const keepsConnection = Boolean(known) && !isConnectionShared(known?.id ?? "", known?.connectionId ?? newId);
+    let before: WordPressInstanceSettings | undefined;
+    const nextInstance = storeInstance(changeSettings, {
       now: timestamp,
-      isThisSite: (instance) =>
-        givenId ? instance.id === givenId : isComplete(instance) && instance.siteUrl === siteUrl,
+      isThisSite,
       replacesSameAddress: true,
-      build: (existing) => ({
-        id: existing?.id || newId,
-        name: input.name?.trim() || existing?.name || siteUrl,
-        siteUrl,
-        username,
-        applicationPassword,
-        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? (existing?.id || newId),
-        // lastValidatedAt intentionally omitted — this row was NOT network-validated.
-        createdAt: existing?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        blogConnectorId: existing?.blogConnectorId,
-        // Preserve any existing multi-tenant install→org binding (cinatra#274).
-        // This recovery persist has no session, so it never sets a new binding.
-        orgId: existing?.orgId,
-        runBy: existing?.runBy,
-      }),
+      build: (existing) => {
+        before = existing;
+        return {
+          id: existing?.id || newId,
+          name: input.name?.trim() || existing?.name || siteUrl,
+          siteUrl,
+          username,
+          applicationPassword,
+          providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+          connectionId:
+            keepsConnection && existing?.siteUrl === siteUrl ? (existing.connectionId ?? existing.id) : ownConnectionId,
+          // lastValidatedAt intentionally omitted — this row was NOT network-validated.
+          createdAt: existing?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+          blogConnectorId: existing?.blogConnectorId,
+          // Preserve any existing multi-tenant install→org binding (cinatra#274).
+          // This recovery persist has no session, so it never sets a new binding.
+          orgId: existing?.orgId,
+          runBy: existing?.runBy,
+        };
+      },
     });
 
     // Best-effort: let content writes resolve auth through Nango. Never throws.
@@ -1051,6 +1095,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       );
       return null;
     });
+    await removeConnectionBefore(before, nextInstance);
 
     return nextInstance;
   }
@@ -1064,7 +1109,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const changeSettings = settingsChanger();
     const isThisSite = (instance: WordPressInstanceSettings) => instance.connectionId === input.connectionId;
-    const known = isStored(isThisSite);
+    const known = storedSite(isThisSite);
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1101,7 +1146,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       isThisSite,
       replacesSameAddress: true,
       build: (existing) => {
-        if (known && !existing) throw new Error(CHANGED_MEANWHILE);
+        // The connection still belongs to the site it belonged to when it was checked.
+        if (existing?.id !== known?.id) throw new Error(CHANGED_MEANWHILE);
         return {
           id: existing?.id || newId,
           name: validated.detectedSiteTitle || validated.siteUrl,
@@ -1126,9 +1172,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   async function deleteWordPressInstance(instanceId: string) {
+    requireInstanceId(instanceId);
     const changeSettings = settingsChanger();
     const existing = getWordPressAPISettings().instances.find((instance) => instance.id === instanceId);
-    if (existing?.providerConfigKey && existing.connectionId) {
+    if (existing?.providerConfigKey && existing.connectionId && !isConnectionShared(instanceId, existing.connectionId)) {
       await nango().deleteNangoConnection(existing.providerConfigKey, existing.connectionId);
     }
     changeSettings((instances) => ({
@@ -1146,6 +1193,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
    * the generic path.
    */
   function setWordPressInstanceBlogConnector(instanceId: string, connectorId: string): void {
+    requireInstanceId(instanceId);
     const normalized = connectorId.trim();
     const next =
       normalized && normalized !== "default" ? normalized : undefined;
