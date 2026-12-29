@@ -223,14 +223,23 @@ describe("the card of a connected site (cinatra#8417)", () => {
     ["a refused sign-in", [server("auth_error")], false, "Authentication error"],
   ])("%s: the plug and the words", async (_name, servers, plugged, words) => {
     const { heading, header, plug } = await siteCard(servers);
-    expect(plug?.getAttribute("aria-label") ?? null).toBe(plugged ? "Connected" : null);
+    // Every plug counts, also one without a name.
+    expect(header.querySelectorAll(".lucide-plug-connected")).toHaveLength(plugged ? 1 : 0);
+    if (!plugged) expect(plug).toBeNull();
+    else expect(plug?.getAttribute("aria-label")).toBe("Connected");
     if (plug) {
-      expect(plug.parentElement).toBe(heading.parentElement);
+      // Right after the name, in one row, and green.
+      expect(heading.nextElementSibling).toBe(plug);
+      expect([...heading.parentElement!.classList]).toEqual(expect.arrayContaining(["flex", "items-center"]));
+      expect(plug.getAttribute("data-variant")).toBe("success");
       expect(plug.querySelector("svg")!.classList).toContain("lucide-plug-connected");
       expect(plug.textContent).toBe("");
     }
     const badges = [...header.querySelectorAll('[data-slot="badge"]')].filter((badge) => badge !== plug);
     expect(badges.map((badge) => badge.textContent)).toEqual(words === null ? [] : [words]);
+    if (!plugged) expect(badges[0].getAttribute("data-variant")).toBe("warning");
+    // No word repeats the plug.
+    expect([...header.querySelectorAll("*")].filter((element) => element.textContent?.trim() === "Connected")).toEqual([]);
     expect(header.querySelector('[data-slot="connection-status-badge"]')).toBeNull();
   });
 
