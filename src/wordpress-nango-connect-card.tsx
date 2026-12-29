@@ -134,10 +134,12 @@ export function WordPressNangoConnectCard({
           Enter your WordPress site domain, then provide the WordPress username and application password in the connection flow.
         </FieldDescription>
       </Field>
-      <Button type="button" onClick={handleConnect} disabled={pending} className="mt-[22px]">
-        {ready ? <PlugConnected data-icon="inline-start" aria-hidden="true" /> : null}
-        {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
-      </Button>
+      <div className="mt-[22px] flex justify-end">
+        <Button type="button" onClick={handleConnect} disabled={pending}>
+          {ready ? <PlugConnected data-icon="inline-start" aria-hidden="true" /> : null}
+          {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
+        </Button>
+      </div>
     </div>
   );
 }
