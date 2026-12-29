@@ -20,6 +20,9 @@ function buildHost() {
       write: (id: string, value: unknown) => {
         store[id] = value;
       },
+      update: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[id] = change({ ...(store[id] as Record<string, unknown> | undefined) });
+      },
     },
     "nango-system": {
       isNangoConfigured: vi.fn(() => false),

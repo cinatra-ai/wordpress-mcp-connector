@@ -56,8 +56,8 @@ function buildConfigStore(initial: Record<string, unknown> = {}) {
     impl: {
       read: <T,>(connectorId: string, fallback: T): T =>
         (connectorId in store ? (store[connectorId] as T) : fallback),
-      write: (connectorId: string, value: unknown) => {
-        store[connectorId] = value;
+      update: (connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[connectorId] = change({ ...(store[connectorId] as Record<string, unknown> | undefined) });
       },
     },
   };
