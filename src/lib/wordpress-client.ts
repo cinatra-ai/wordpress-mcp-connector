@@ -234,6 +234,7 @@ type NangoSystemShape = {
     options?: { forceRefresh?: boolean },
   ): Promise<unknown>;
   deleteNangoConnection(providerConfigKey: string, connectionId: string): Promise<void>;
+  removeNangoConnectionRecord(connectorKey: string, connectionId: string): Promise<void>;
 };
 
 /** The per-instance connection use-gate seam
@@ -688,19 +689,31 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     return Boolean(storedSite((other) => other.id !== instanceId && (other.connectionId ?? other.id) === connectionId));
   }
 
-  /** The connection a site had goes when it has another one now and no entry has the old one. A failure is only logged. */
+  /** Core's saved record of a connection goes when the connection does. A failure does not stop the save. */
+  async function removeConnectionRecord(connectionId: string) {
+    try {
+      await nango().removeNangoConnectionRecord("wordpress", connectionId);
+    } catch (err) {
+      warnNotRemoved(err);
+    }
+  }
+
+  function warnNotRemoved(err: unknown) {
+    console.warn(
+      "[wordpress-api] A connection that no site has any more was not removed:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
+  /** The connection a site had goes when it has another one now and no entry has the old one. */
   async function removeConnectionBefore(before: WordPressInstanceSettings | undefined, now: WordPressInstanceSettings) {
     const connectionId = before?.connectionId ?? before?.id;
     if (!connectionId || connectionId === now.connectionId || isConnectionShared(now.id, connectionId)) return;
+    await removeConnectionRecord(connectionId);
     if (!nango().isNangoConfigured()) return;
     await nango()
       .deleteNangoConnection(before?.providerConfigKey ?? nango().providerConfigKeys.wordpress, connectionId)
-      .catch((err) => {
-        console.warn(
-          "[wordpress-api] The connection a site had before was not removed from Nango:",
-          err instanceof Error ? err.message : String(err),
-        );
-      });
+      .catch(warnNotRemoved);
   }
 
   /** An entry without an id counts as an entry with an empty one, so an empty id names no site. */
@@ -1051,7 +1064,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       givenId ? instance.id === givenId : isComplete(instance) && instance.siteUrl === siteUrl;
     const changeSettings = settingsChanger();
     const known = storedSite(isThisSite);
-    const keepsConnection = Boolean(known) && !isConnectionShared(known?.id ?? "", known?.connectionId ?? newId);
+    const keepsConnection = Boolean(known) && !isConnectionShared(known?.id ?? "", known?.connectionId ?? known?.id ?? "");
     let before: WordPressInstanceSettings | undefined;
     const nextInstance = storeInstance(changeSettings, {
       now: timestamp,
@@ -1177,6 +1190,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const existing = getWordPressAPISettings().instances.find((instance) => instance.id === instanceId);
     if (existing?.providerConfigKey && existing.connectionId && !isConnectionShared(instanceId, existing.connectionId)) {
       await nango().deleteNangoConnection(existing.providerConfigKey, existing.connectionId);
+      await removeConnectionRecord(existing.connectionId);
     }
     changeSettings((instances) => ({
       instances: instances.filter((instance) => parseInstance(instance).id !== instanceId),

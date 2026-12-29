@@ -43,6 +43,7 @@ const config = {
 };
 
 const deleteNangoConnection = vi.fn(async () => meanwhile?.());
+const removeNangoConnectionRecord = vi.fn(async (_connectorKey: string, _connectionId: string) => undefined);
 const importNangoConnection = vi.fn(async (_connection: { connectionId: string }) => undefined);
 const getNangoCredentials = vi.fn(async () => ({ username: "made-up-user", password: "made-up-password" }));
 const getNangoConnection = vi.fn(async () => null);
@@ -62,6 +63,7 @@ function client(settings: unknown = config) {
       getNangoCredentials,
       getNangoConnection,
       deleteNangoConnection,
+      removeNangoConnectionRecord,
     },
   };
   return createWordPressClient({
@@ -84,6 +86,7 @@ beforeEach(() => {
   meanwhile = undefined;
   hasNango = false;
   deleteNangoConnection.mockClear();
+  removeNangoConnectionRecord.mockReset();
   importNangoConnection.mockClear();
   getNangoCredentials.mockClear();
   getNangoConnection.mockClear();
@@ -168,6 +171,31 @@ describe("saving one WordPress setting or site", () => {
     expect(sites()).toEqual([asStored(saved)]);
     expect(importNangoConnection.mock.calls.map(([{ connectionId }]) => connectionId)).toEqual([saved.connectionId]);
     expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "one"]]);
+  });
+
+  it("a failure to remove the old connection does not stop the save", async () => {
+    hasNango = true;
+    meanwhile = () => {
+      if (deleteNangoConnection.mock.calls.length) throw new Error("made-up");
+    };
+    removeNangoConnectionRecord.mockRejectedValue(new Error("made-up"));
+    const saved = await client().saveWordPressInstance({ ...NEW_SITE, id: "one" });
+    expect(sites()).toEqual([asStored(saved)]);
+    expect(deleteNangoConnection).toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).toHaveBeenCalled();
+  });
+
+  it("the local development save sees that another entry has the id of the site as its connection", async () => {
+    hasNango = true;
+    const { connectionId: _none, ...local } = site("local", { siteUrl: LOCAL.siteUrl });
+    const half = { id: "half", connectionId: "local" };
+    stored = { ...stored, instances: [local, half] };
+    read = structuredClone(stored);
+    const saved = await client().persistLocalDevWordPressInstanceUnvalidated(LOCAL);
+    expect(saved.id).toBe("local");
+    expect(saved.connectionId).not.toBe("local");
+    expect(sites()).toEqual([asStored(saved), half]);
   });
 
   it("a site keeps its connection when it is saved at the same address", async () => {
@@ -177,6 +205,7 @@ describe("saving one WordPress setting or site", () => {
     const same = { id: "one", siteUrl: "https://one.example/", username: "made-up-user", applicationPassword: "entered-made-up-password" };
     expect(await client().saveWordPressInstance(same)).toMatchObject({ connectionId: "its-connection" });
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -191,11 +220,13 @@ describe("saving one WordPress setting or site", () => {
     expect(saved.connectionId).not.toBe("one");
     expect(sites()).toEqual([asStored(saved), half]);
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
     const local = site("one", { siteUrl: LOCAL.siteUrl });
     read = { ...read, instances: [local, half] };
     stored = structuredClone(read);
     expect((await client().persistLocalDevWordPressInstanceUnvalidated(LOCAL)).connectionId).not.toBe("one");
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -292,6 +323,7 @@ describe("saving one WordPress setting or site", () => {
     };
     await client().deleteWordPressInstance("one");
     expect(deleteNangoConnection).toHaveBeenCalledWith("cinatra-wordpress", "one");
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "one"]]);
     expect(sites()).toEqual([site("two")]);
   });
 
@@ -300,6 +332,7 @@ describe("saving one WordPress setting or site", () => {
     stored = structuredClone(read);
     await client().deleteWordPressInstance("one");
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
     expect(sites()).toEqual([{ id: "half", connectionId: "one" }]);
   });
 
@@ -348,6 +381,7 @@ describe("saving one WordPress setting or site", () => {
     expect(getNangoCredentials).not.toHaveBeenCalled();
     expect(getNangoConnection).not.toHaveBeenCalled();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
     expect(stored).toBe(before);
   });
 });

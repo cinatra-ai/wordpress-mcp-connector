@@ -72,6 +72,7 @@ function buildNango(overrides: Record<string, unknown> = {}) {
     getNangoConnection: vi.fn(async () => null),
     getNangoCredentials: vi.fn(async () => ({ username: "wp-admin", password: "app-pass-1" })),
     deleteNangoConnection: vi.fn(async () => {}),
+    removeNangoConnectionRecord: vi.fn(async () => {}),
     ...overrides,
   };
 }
