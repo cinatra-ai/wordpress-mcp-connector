@@ -71,7 +71,7 @@ describe("WordPress secret settings fields", () => {
     });
 
     expect(store.wordpress).toMatchObject({
-      instances: [{ siteUrl: "https://site.example", applicationPassword: "dummy-password" }],
+      instances: [{ id: expect.stringMatching(/\S/), siteUrl: "https://site.example", applicationPassword: "dummy-password" }],
     });
   });
 

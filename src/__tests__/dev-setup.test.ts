@@ -315,6 +315,8 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
+    // The save adds the site, so it names no id.
+    expect(t.devSaveInstance.mock.calls[0][0]).not.toHaveProperty("id");
     expect(t.devPersistLocalInstanceUnvalidated).not.toHaveBeenCalled();
   });
 
@@ -381,6 +383,8 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
+    // It stores the site without the validated save, so it brings an id of its own.
+    expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id).toMatch(/\S/);
   });
 
   it("SECRET BOUNDARY: a save throw whose message embeds the app-password never leaks into the surfaced note", async () => {

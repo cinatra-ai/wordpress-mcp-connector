@@ -680,6 +680,22 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     );
   }
 
+  /** The connection of a site that has none yet: its own id. It is refused when another listed site has it already. */
+  function firstConnection(site: { id: string; providerConfigKey?: string }, entries: WordPressInstanceSettings[]) {
+    const connectionId = site.id.trim() || site.id;
+    const providerOf = (entry: { providerConfigKey?: string }) =>
+      entry.providerConfigKey ?? nango().providerConfigKeys.wordpress;
+    const taken = entries.some(
+      (entry) =>
+        isComplete(entry) &&
+        entry.id !== site.id &&
+        entry.connectionId === connectionId &&
+        providerOf(entry) === providerOf(site),
+    );
+    if (taken) throw new Error("The WordPress site was not saved, because another site in the list has its connection.");
+    return connectionId;
+  }
+
   function getWordPressAPISettings() {
     const settings = readSettings();
     return {
@@ -915,7 +931,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         username: input.username.trim(),
         applicationPassword,
         providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? (instanceId.trim() || instanceId),
+        connectionId: existing?.connectionId ?? firstConnection(existing ?? { id: instanceId }, entries),
         lastValidatedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
