@@ -18,6 +18,6 @@ Set a variable in the shell or in `cinatra/dev/services/.env` (git ignores the f
 | `WORDPRESS_DEV_DB_ROOT_PASSWORD` | `wordpress-root` | Password of the database user `root`; set it before the first start |
 | `WORDPRESS_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the plugin sends its server-side calls; the plugin accepts only `localhost`, `127.0.0.1` and `host.docker.internal` as the host |
 
-Cinatra's development setup follows the container prefix and HTTP port in the table. Set the same variables for the application and Docker Compose.
+Cinatra's development setup follows the container prefix and HTTP port in the table. Set the same variables for the application and Docker Compose. When Cinatra cannot read them, the setup is skipped.
 
 The services are those of the `wordpress` profile in the Cinatra repository. The differences: both ports are published on `127.0.0.1` only, the MariaDB and Composer images are bound to a digest, WordPress has a health check, the entrypoint reports a failed step instead of going on and never replaces a plugin with an unchecked file, the values in the table are variables, the demo content file holds only the WordPress part, no profile is needed, and the project has its own name and so its own data. The agent runtime, which that profile starts too, stays in the Cinatra repository. Both use the same container names and ports, so run only one at a time and remove the other with `down` first.

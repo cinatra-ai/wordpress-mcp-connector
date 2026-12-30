@@ -187,14 +187,48 @@ describe("runDevSetup", () => {
     expect(minted()).toBe(1);
   });
 
-  it.each(["empty", "throwing"])("uses defaults when the resolver is %s", async (mode) => {
-    const { result, helpers, log } = await start(() => {
-      if (mode === "throwing") throw new Error("private host error");
-      return { devContainerPrefix: "", devHttpPort: "" };
-    });
+  it.each([
+    ["absent", {}],
+    ["empty", { devContainerPrefix: "", devHttpPort: "" }],
+  ])("uses the defaults when the overrides are %s", async (_what, overrides) => {
+    const { result, helpers } = await start(() => overrides as Record<string, string>);
     expect(result).toMatchObject({ status: "created", siteUrl: LOCAL_WORDPRESS.siteUrl });
     expect(helpers.probeDockerContainer).toHaveBeenCalledWith(LOCAL_WORDPRESS.containerName);
-    expect(vi.mocked(log).mock.calls.flat().join("\n")).not.toContain("private host error");
+  });
+
+  // Another installation may be configured while the default container runs too.
+  it.each<[string, (id: string) => unknown]>([
+    ["the reading fails", () => [{ packageName: "host", impl: { resolveEnvOverrides: () => { throw new Error("private host error"); } } }]],
+    ["the reading gives no answer", () => [{ packageName: "host", impl: { resolveEnvOverrides: () => undefined } }]],
+    ["the host has no reader", () => [{ packageName: "host", impl: {} }]],
+    ["the host service is missing", () => []],
+    ["the host service cannot be looked up", () => { throw new Error("private host error"); }],
+  ])("skips the setup and touches no container when %s", async (_what, configProviders) => {
+    const { deps, docker, devSaveInstance, devPersistLocalInstanceUnvalidated } = makeDeps();
+    docker.mockReturnValue({ code: 0, out: "test-password" });
+    const providers: Record<string, unknown> = {
+      "@cinatra-ai/host:wordpress-mcp": deps.wp,
+      "@cinatra-ai/host:wordpress-widget-auth": deps.widgetAuth,
+      "nango-system": { ...deps.nango, isNangoConfigured: () => true },
+    };
+    const mintDevConnectCredential = vi.fn(() => null);
+    const result = await runDevSetup({
+      ...deps,
+      browserBaseUrl: "http://localhost:3000",
+      mintDevConnectCredential,
+      capabilities: {
+        resolveProviders: (id: string) =>
+          id === "@cinatra-ai/host:connector-config" ? configProviders(id) : [{ packageName: "host", impl: providers[id] }],
+      },
+    } as unknown as Parameters<typeof runDevSetup>[0]);
+    expect(result).toEqual({
+      status: "skipped",
+      reason: "the container prefix and the HTTP port of the development services could not be read",
+    });
+    for (const call of [deps.helpers.probeDockerContainer, deps.helpers.probeHttp, docker, devSaveInstance, devPersistLocalInstanceUnvalidated, mintDevConnectCredential]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+    expect(vi.mocked(deps.log).mock.calls.flat().join("\n")).not.toContain("private host error");
   });
 
   it.each(["0", "65536", "1.5", "1e2", "bad"])("skips invalid HTTP port %s before probing", async (devHttpPort) => {
@@ -211,7 +245,8 @@ describe("runDevSetup", () => {
   it("points to the connector's development services when the container is stopped", async () => {
     const { deps } = makeDeps();
     vi.mocked(deps.helpers.probeDockerContainer).mockReturnValueOnce(false);
-    expect(await runDevSetup({ helpers: deps.helpers } as Parameters<typeof runDevSetup>[0])).toEqual({
+    const capabilities = { resolveProviders: () => [{ packageName: "host", impl: { resolveEnvOverrides: () => ({}) } }] };
+    expect(await runDevSetup({ helpers: deps.helpers, capabilities } as unknown as Parameters<typeof runDevSetup>[0])).toEqual({
       status: "skipped",
       reason: "cinatra-wordpress-1 not running (start the development services of the wordpress-mcp-connector folder, see cinatra/dev/README.md there)",
     });

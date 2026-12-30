@@ -558,14 +558,16 @@ function isNangoSystemSurface(impl: unknown): impl is NangoSystemSurface {
 // The hook
 // ---------------------------------------------------------------------------
 
-function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, string> {
+/** The overrides that are set, or null when they cannot be read. Then it is not known
+ *  which installation is meant, so the defaults must not stand in for them. */
+function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, string> | null {
   try {
     const config = resolveImpl(ctx, "@cinatra-ai/host:connector-config") as
       | { resolveEnvOverrides?(packageName: string): Record<string, string> }
-      | undefined;
-    return config?.resolveEnvOverrides?.("@cinatra-ai/wordpress-mcp-connector") ?? {};
+      | null;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/wordpress-mcp-connector") ?? null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -577,6 +579,9 @@ function validPort(port: string): boolean {
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   try {
     const overrides = resolveDevOverrides(ctx);
+    if (!overrides) {
+      return { status: "skipped", reason: "the container prefix and the HTTP port of the development services could not be read" };
+    }
     const { devContainerPrefix, devHttpPort } = overrides;
     if (devHttpPort && !validPort(devHttpPort)) {
       return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT" };
