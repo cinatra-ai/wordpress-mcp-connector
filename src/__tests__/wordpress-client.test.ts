@@ -1053,6 +1053,8 @@ describe("saving the site of a connection in the list as it is stored at that mo
   it.each(ORDERS)("a new site stands in front and takes the place of every site at its address, the other one %s", async (order) => {
     const h = setup(...inOrder(order, site("two"), site("three", { siteUrl: ONE.siteUrl })), { id: "half", siteUrl: ONE.siteUrl });
     const saved = await h.save();
+    expect(saved).toMatchObject(NAMED);
+    expect(["two", "three", "half"]).not.toContain(saved.id);
     expect(h.row().instances).toEqual([saved, site("two")]);
   });
 
@@ -1096,21 +1098,28 @@ describe("saving the site of a connection in the list as it is stored at that mo
       await expect(h.save()).rejects.toThrow(CHANGED);
       expect(h.row()).toEqual({ instances });
       const saved = await h.save();
+      expect(saved).toMatchObject({ ...more, ...NAMED, id: "one" });
       expect(h.row()).toEqual({ instances: [site("two"), saved] });
     }
   });
 
   it("two saves of one new connection at the same time store one site, and the later one is refused", async () => {
     const h = setup(site("two"));
-    const [first, second] = await Promise.allSettled([h.save(), h.save()]);
-    expect([first.status, second.status].sort()).toEqual(["fulfilled", "rejected"]);
-    const saved = await h.save();
-    expect(h.row().instances).toEqual([saved, site("two")]);
+    const settled = await Promise.allSettled([h.save(), h.save()]);
+    const refusals = settled.flatMap((one) => (one.status === "rejected" ? [(one.reason as Error).message] : []));
+    const saves = settled.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+    expect(refusals).toEqual([CHANGED]);
+    expect(saves).toEqual([expect.objectContaining(NAMED)]);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [saves[0], site("two")] });
+    const again = await h.save();
+    expect(again).toMatchObject({ ...NAMED, id: saves[0].id });
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [again, site("two")] });
   });
 
   it.each(ORDERS)("two sites that share the connection: the first in the list is saved, the other one %s", async (order) => {
     const h = setup(...inOrder(order, shared(), site("one")));
     const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: order === "before" ? "two" : "one" });
     expect(h.row().instances).toEqual(order === "before" ? [saved, site("one")] : [saved, shared()]);
   });
 
@@ -1179,6 +1188,8 @@ describe("saving the site of a connection in the list as it is stored at that mo
     const stored = h.row();
     h.nango.getNangoCredentials.mockResolvedValueOnce(null as never);
     await expect(h.save()).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
+    expect(h.row()).toBe(stored);
+    expect(fetchMock).not.toHaveBeenCalled();
     Object.assign(h.impl, { update: undefined });
     h.nango.getNangoCredentials.mockClear();
     await expect(h.save()).rejects.toThrow("cannot change one setting");
