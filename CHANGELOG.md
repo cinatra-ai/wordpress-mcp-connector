@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: removing a site works on the sites as they are stored at that moment and keeps the rest of the row. A connection that another site has stays.
+
 - Fixed: the log switch and the choice of a blog connector change their own setting and keep the rest, on the settings as they are stored at that moment.
 
 - Fixed: a stored site whose id is blank or has blanks at its ends is not complete, so it is not listed.

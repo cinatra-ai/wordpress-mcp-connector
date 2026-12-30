@@ -1918,3 +1918,168 @@ describe("one setting is changed in the settings as they are stored at that mome
     expect(row).toEqual({ instances: [stored("one")] });
   });
 });
+
+describe("removing a site from the list as it is stored at that moment", () => {
+  const stored = (id: string, more: Record<string, unknown> = {}) => ({
+    ...INSTANCE,
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    providerConfigKey: "cinatra-wordpress",
+    connectionId: `connection-${id}`,
+    ...more,
+  });
+  const HALF = { id: "one", siteUrl: "https://half.example", another: 1 };
+  const REST = { loggingEnabled: false, another: { field: 1 } };
+
+  /** The plain read answers a list without sites; what is stored is only seen by a change. */
+  function setup(instances: unknown) {
+    const config = buildConfigStore(structuredClone({ wordpress: { ...REST, instances } }));
+    const nango = buildNango();
+    const impl = { ...config.impl, read: () => ({ instances: [] }) as unknown };
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": impl,
+      "nango-system": nango,
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    const client = createWordPressClient(ctx);
+    return {
+      client,
+      impl,
+      nango,
+      row: () => config.store.wordpress,
+      setRow: (next: Record<string, unknown>) => {
+        config.store.wordpress = structuredClone(next);
+      },
+      remove: (id: string) => client.deleteWordPressInstance(id),
+      removedConnections: () => nango.deleteNangoConnection.mock.calls as unknown[][],
+    };
+  }
+
+  it("removes the site and its connection, and keeps the rest of the row as it is stored by then", async () => {
+    const h = setup([stored("two"), stored("one")]);
+    const instances = [stored("three", { another: 1 }), null, stored("one", { username: "newer" }), HALF, "text"];
+    const newer = { loggingEnabled: true, another: { field: 2 }, added: 1 };
+    h.nango.deleteNangoConnection.mockImplementationOnce(async () => h.setRow({ ...newer, applicationPassword: "app-pass-9", instances }));
+    await h.remove("one");
+    // The row itself keeps no password.
+    expect(h.row()).toEqual({ ...newer, instances: [stored("three", { another: 1 }), null, HALF, "text"] });
+    expect(h.removedConnections()).toEqual([["cinatra-wordpress", "connection-one"]]);
+  });
+
+  it("writes the listed sites in the form in which the list is read", async () => {
+    const h = setup([stored("one"), stored("two", { name: " Two ", siteUrl: "two.example/", blogConnectorId: 5, runBy: " user-2 ", another: 1 })]);
+    await h.remove("one");
+    expect(h.row()).toEqual({ ...REST, instances: [stored("two", { name: "Two", blogConnectorId: undefined, runBy: "user-2", another: 1 })] });
+  });
+
+  it("an id that the list does not have removes nothing", async () => {
+    for (const instances of [[HALF, stored("two")], [stored("two", { connectionId: "one" })]]) {
+      for (const id of ["one", ""]) {
+        const h = setup(instances);
+        await h.remove(id);
+        expect(h.row()).toEqual({ ...REST, instances });
+        expect(h.removedConnections()).toEqual([]);
+      }
+    }
+  });
+
+  it("keeps a connection that another entry has, in every order", async () => {
+    const connectionId = "connection-one";
+    const others = [
+      stored("two", { connectionId }),
+      stored("two", { connectionId, providerConfigKey: undefined }),
+      { ...HALF, id: "half", connectionId: ` ${connectionId} ` },
+      stored(connectionId, { connectionId: undefined }),
+    ];
+    for (const other of others) {
+      for (const instances of [[stored("one"), other], [other, stored("one")]]) {
+        const h = setup(instances);
+        await h.remove("one");
+        expect(h.row()).toEqual({ ...REST, instances: [other] });
+        expect(h.removedConnections()).toEqual([]);
+      }
+    }
+  });
+
+  it("removes a connection when another entry has only its id: under another provider, or as the id of a site that has a connection or is not complete", async () => {
+    const connectionId = "connection-one";
+    for (const other of [stored("two", { connectionId, providerConfigKey: "another-provider" }), stored(connectionId), { ...HALF, id: connectionId }, stored(connectionId, { connectionId: undefined, providerConfigKey: "another-provider" })]) {
+      for (const instances of [[stored("one"), other], [other, stored("one")]]) {
+        const h = setup(instances);
+        await h.remove("one");
+        expect(h.row()).toEqual({ ...REST, instances: [other] });
+        expect(h.removedConnections()).toEqual([["cinatra-wordpress", connectionId]]);
+      }
+    }
+  });
+
+  it("a connection is removed under the provider of its site, and stays when another entry has it there, in every order", async () => {
+    const connectionId = "connection-one";
+    const provider = { providerConfigKey: "another-provider" };
+    const removed = [["another-provider", connectionId]];
+    const rows = [
+      [stored("two"), removed],
+      [stored("two", { connectionId }), removed],
+      [stored("two", { connectionId, providerConfigKey: undefined }), removed],
+      [stored("two", { connectionId, ...provider }), []],
+    ] as const;
+    for (const [other, connections] of rows) {
+      for (const instances of [[stored("one", provider), other], [other, stored("one", provider)]]) {
+        const h = setup(instances);
+        await h.remove("one");
+        expect(h.row()).toEqual({ ...REST, instances: [other] });
+        expect(h.removedConnections()).toEqual(connections);
+      }
+    }
+  });
+
+  it("a host that cannot change one setting gets an error before a connection is removed", async () => {
+    const h = setup([stored("one")]);
+    const row = h.row();
+    Object.assign(h.impl, { update: undefined });
+    await expect(h.remove("one")).rejects.toThrow("cannot change one setting");
+    expect(h.removedConnections()).toEqual([]);
+    expect(h.row()).toBe(row);
+    expect(row).toEqual({ ...REST, instances: [stored("one")] });
+  });
+
+  it("removes every listed site with the id, and each of their connections once", async () => {
+    const h = setup([stored("one"), stored("one", { connectionId: "second" }), stored("two"), stored("one"), stored("one", { providerConfigKey: "another-provider" })]);
+    await h.remove("one");
+    expect(h.row()).toEqual({ ...REST, instances: [stored("two")] });
+    expect(h.removedConnections()).toEqual([["cinatra-wordpress", "connection-one"], ["cinatra-wordpress", "second"], ["another-provider", "connection-one"]]);
+  });
+
+  it("a site without a stored connection is removed without asking Nango", async () => {
+    for (const more of [{ connectionId: undefined }, { providerConfigKey: undefined }]) {
+      const other = stored("two", { providerConfigKey: undefined });
+      const h = setup([stored("one", more), other]);
+      Object.defineProperty(h.nango, "providerConfigKeys", { get: () => { throw new Error("Nango is asked."); } });
+      await h.remove("one");
+      expect(h.row()).toEqual({ ...REST, instances: [other] });
+      expect(h.removedConnections()).toEqual([]);
+    }
+  });
+
+  it("the site stays when its connection cannot be removed", async () => {
+    const instances = [stored("one"), null, HALF];
+    const h = setup(instances);
+    const row = h.row();
+    h.nango.deleteNangoConnection.mockRejectedValueOnce(new Error("Nango does not answer."));
+    await expect(h.remove("one")).rejects.toThrow("Nango does not answer.");
+    expect(h.row()).toBe(row);
+    expect(row).toEqual({ ...REST, instances });
+  });
+
+  it("a save through Nango that began before its site was removed and ends after it is refused, and the site stays removed", async () => {
+    const h = setup([stored("one"), stored("two")]);
+    fetchMock.mockImplementation(async () => {
+      await h.remove("one");
+      return jsonResponse({ name: "Example user" });
+    });
+    const save = h.client.saveWordPressInstanceFromNangoConnection({ siteUrl: "https://one.example", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" });
+    await expect(save).rejects.toThrow("The WordPress site was not saved, because it was changed in the meantime. Try again.");
+    expect(h.row()).toEqual({ ...REST, instances: [stored("two")] });
+  });
+});
