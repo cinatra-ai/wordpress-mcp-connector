@@ -59,6 +59,9 @@ function buildConfigStore(initial: Record<string, unknown> = {}) {
       write: (connectorId: string, value: unknown) => {
         store[connectorId] = value;
       },
+      update: (connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[connectorId] = change({ ...(store[connectorId] as Record<string, unknown> | undefined) });
+      },
     },
   };
 }
@@ -891,5 +894,358 @@ describe("sendWordPressMedia", () => {
     expect(logged.capture).toHaveBeenNthCalledWith(1, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "request" }));
     expect(logged.capture).toHaveBeenNthCalledWith(2, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "response" }));
     expect(JSON.stringify(logged.capture.mock.calls)).not.toMatch(/app-pass-1|Basic /);
+  });
+});
+
+describe("saving the site of a connection in the list as it is stored at that moment", () => {
+  type Row = { loggingEnabled?: boolean; instances: unknown };
+  const site = (id: string, more: Record<string, unknown> = {}) => ({
+    ...INSTANCE,
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    providerConfigKey: "cinatra-wordpress",
+    connectionId: `connection-${id}`,
+    ...more,
+  });
+  /** A site that is not complete: it is not listed, and it stays on the row as it is. */
+  const UNFINISHED = { id: "unfinished", siteUrl: "https://unfinished.example" };
+  const CHANGED = "The WordPress site was not saved, because it was changed in the meantime. Try again.";
+  const ONE = { siteUrl: "https://newer.example", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" };
+  const NAMED = { ...ONE, name: "Example site", applicationPassword: "app-pass-1" };
+
+  function setup(...instances: unknown[]) {
+    const config = buildConfigStore(structuredClone({ wordpress: { loggingEnabled: true, instances } }));
+    let meanwhile: (() => void) | undefined;
+    const nango = buildNango();
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      meanwhile?.();
+      return jsonResponse(decodeURIComponent(String(url)).includes("/settings") ? { title: "Example site" } : { name: "Example user" });
+    });
+    /** What this process read earlier: a plain read answers it, a change works on what is stored. */
+    const impl = { ...config.impl, read: () => ({ loggingEnabled: true, instances: [site("earlier")] }) };
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": impl,
+      "nango-system": nango,
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    /** A copy is stored, so a change of the stored objects themselves shows against what a case expects. */
+    const setRow = (next: Row) => {
+      const stored = structuredClone(next);
+      config.store.wordpress = stored;
+      return stored;
+    };
+    const client = createWordPressClient(ctx);
+    return {
+      client,
+      impl,
+      nango,
+      row: () => config.store.wordpress as Row,
+      setRow,
+      save: (more: Partial<typeof ONE> & { orgId?: string; runBy?: string } = {}) =>
+        client.saveWordPressInstanceFromNangoConnection({ ...ONE, ...more }),
+      whileTheSiteIsAsked: (change: () => void) => {
+        meanwhile = change;
+      },
+    };
+  }
+
+  it("changes the site of the connection at its place and keeps what is beside it", async () => {
+    const h = setup(site("two"), null, site("one"), UNFINISHED);
+    const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: "one" });
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [site("two"), null, saved, UNFINISHED] });
+  });
+
+  it("a new site keeps what is stored during the save, except a site at the same address", async () => {
+    const h = setup(site("three"));
+    h.whileTheSiteIsAsked(() =>
+      h.setRow({ loggingEnabled: false, instances: [site("two"), null, site("three", { siteUrl: `${ONE.siteUrl}/` }), UNFINISHED] }),
+    );
+    const saved = await h.save({ orgId: "org-3", runBy: "user-3" });
+    expect(saved).toMatchObject({ ...NAMED, orgId: "org-3", runBy: "user-3" });
+    expect(h.row()).toEqual({ loggingEnabled: false, instances: [saved, site("two"), null, UNFINISHED] });
+  });
+
+  it("is refused when the site of the connection is removed during the save, and writes nothing", async () => {
+    const h = setup(site("two"), site("one"));
+    let stored: Row | undefined;
+    h.whileTheSiteIsAsked(() => {
+      stored = h.setRow({ loggingEnabled: true, instances: [site("two")] });
+    });
+    await expect(h.save()).rejects.toThrow(CHANGED);
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("two")] });
+  });
+
+  it.each([
+    ["the site it had", [site("one")], "https://two.example"],
+    ["the site it had, at the same address", [site("one")], ONE.siteUrl],
+    ["no site", [], "https://two.example"],
+  ])("is refused when another site has the connection by then instead of %s, and writes nothing", async (_what, first, siteUrl) => {
+    const h = setup(...first);
+    const other = site("two", { siteUrl, connectionId: ONE.connectionId, applicationPassword: "app-pass-2" });
+    let stored: Row | undefined;
+    h.whileTheSiteIsAsked(() => {
+      stored = h.setRow({ loggingEnabled: true, instances: [site("three"), other] });
+    });
+    await expect(h.save()).rejects.toThrow(CHANGED);
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("three"), other] });
+  });
+
+  const ORDERS: ["before" | "after"][] = [["before"], ["after"]];
+  const inOrder = (order: "before" | "after", other: unknown, one: unknown) => (order === "before" ? [other, one] : [one, other]);
+  const shared = (more: Record<string, unknown> = {}) => site("two", { connectionId: ONE.connectionId, ...more });
+
+  it.each(ORDERS)("is refused when another site gets the connection too and stands %s the first one, and writes nothing", async (order) => {
+    for (const siteUrl of ["https://two.example", ONE.siteUrl, "https://one.example"]) {
+      const h = setup(...inOrder(order, site("two", { siteUrl }), site("one")));
+      let stored: Row | undefined;
+      const instances = inOrder(order, shared({ siteUrl }), site("one"));
+      h.whileTheSiteIsAsked(() => {
+        stored = h.setRow({ loggingEnabled: true, instances });
+      });
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ loggingEnabled: true, instances });
+    }
+  });
+
+  it.each(ORDERS)("is refused when no site had the connection and two have it by then, the other one %s", async (order) => {
+    for (const siteUrl of ["https://two.example", ONE.siteUrl]) {
+      const h = setup();
+      const instances = inOrder(order, shared({ siteUrl }), site("one", { siteUrl: ONE.siteUrl }));
+      h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: true, instances }));
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    }
+  });
+
+  it.each(ORDERS)("is refused when the site has lost the connection or is not complete by then, another site %s it", async (order) => {
+    for (const changed of [site("one", { connectionId: "connection-new" }), site("one", { applicationPassword: "" })]) {
+      const h = setup(...inOrder(order, site("two"), site("one")));
+      const instances = inOrder(order, site("two"), changed);
+      let stored: Row | undefined;
+      h.whileTheSiteIsAsked(() => {
+        stored = h.setRow({ instances });
+      });
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ instances });
+    }
+  });
+
+  it.each(ORDERS)("a site that stands %s it stays: one at the same address, one with this connection id under another provider, one that is not complete", async (order) => {
+    const beside = [
+      site("two", { siteUrl: ONE.siteUrl }),
+      shared({ providerConfigKey: "another-provider" }),
+      shared({ username: "" }),
+    ];
+    for (const other of beside) {
+      const h = setup(...inOrder(order, other, site("one")));
+      const saved = await h.save();
+      expect(saved).toMatchObject({ ...NAMED, id: "one" });
+      expect(h.row().instances).toEqual(inOrder(order, other, saved));
+    }
+  });
+
+  it.each(ORDERS)("a new site stands in front and takes the place of every entry at its address, the site beside them %s the listed one", async (order) => {
+    const h = setup(...inOrder(order, site("two"), site("three", { siteUrl: ONE.siteUrl })), { id: "half", siteUrl: ONE.siteUrl });
+    const saved = await h.save();
+    expect(saved).toMatchObject(NAMED);
+    expect(["two", "three", "half"]).not.toContain(saved.id);
+    expect(h.row().instances).toEqual([saved, site("two")]);
+  });
+
+  it("the row itself keeps its other settings, but no password", async () => {
+    for (const instances of [[site("one")], []]) {
+      const h = setup();
+      const seed = { loggingEnabled: false, another: { field: 1 }, applicationPassword: "app-pass-3", instances };
+      h.setRow(seed);
+      const saved = await h.save();
+      expect(h.row()).toEqual({ loggingEnabled: false, another: { field: 1 }, instances: [saved] });
+      expect(h.row()).not.toHaveProperty("applicationPassword");
+    }
+  });
+
+  it("a connection is its provider and its id", async () => {
+    const other = site("one", { providerConfigKey: "another-provider" });
+    const h = setup(other);
+    const saved = await h.save();
+    expect(saved.id).not.toBe("one");
+    expect(h.row().instances).toEqual([saved, other]);
+    // A stored site without a provider has the one of this connector.
+    h.setRow({ instances: [other, site("two", { connectionId: ONE.connectionId, providerConfigKey: undefined })] });
+    const found = await h.save();
+    expect(found).toMatchObject({ ...NAMED, id: "two" });
+    expect(h.row()).toEqual({ instances: [other, found] });
+  });
+
+  it("keeps the other fields of the site, and what changed beside it during the save", async () => {
+    const one = site("one", { blogConnectorId: "a-blog", orgId: "org-2", runBy: "user-2", another: { field: 1 } });
+    const h = setup(site("two"), one);
+    h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: false, instances: [site("three"), UNFINISHED, one] }));
+    const saved = await h.save({ orgId: "org-3", runBy: "user-3" });
+    const { username, lastValidatedAt, updatedAt } = saved;
+    const next = { ...one, ...NAMED, username, lastValidatedAt, updatedAt };
+    expect(h.row()).toEqual({ loggingEnabled: false, instances: [site("three"), UNFINISHED, next] });
+  });
+
+  it("is refused when the id, the address or the login of the site changed during the save, and writes nothing; the next save stores it", async () => {
+    for (const more of [{ id: "newer" }, { siteUrl: "https://moved.example" }, { username: "newer" }, { applicationPassword: "app-pass-2" }]) {
+      const h = setup(site("two"), site("one"));
+      const instances = [site("two"), site("one", more)];
+      h.whileTheSiteIsAsked(() => h.setRow({ instances }));
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toEqual({ instances });
+      const saved = await h.save();
+      expect(saved).toMatchObject({ ...NAMED, id: more.id ?? "one" });
+      expect(h.row()).toEqual({ instances: [site("two"), saved] });
+    }
+  });
+
+  it("is refused when two sites that share the connection change places during the save, and writes nothing", async () => {
+    const h = setup(site("one"), shared());
+    const instances = [shared(), site("one")];
+    h.whileTheSiteIsAsked(() => h.setRow({ instances }));
+    await expect(h.save()).rejects.toThrow(CHANGED);
+    expect(h.row()).toEqual({ instances });
+  });
+
+  it("keeps what else changed in the site during the save, and the order or form of its fields does not count", async () => {
+    const one: ReturnType<typeof site> & Record<string, unknown> = site("one", { blogConnectorId: "a-blog", orgId: "org-1", runBy: "user-1", another: 1 });
+    const { orgId: _orgId, runBy: _runBy, ...unbound } = one;
+    const { another: _another, ...known } = one;
+    const withoutProvider = { ...one, providerConfigKey: undefined };
+    const kept = [
+      { ...one, blogConnectorId: "newer", another: 2 },
+      { ...one, orgId: "org-2", runBy: "user-2" },
+      unbound,
+      known,
+      withoutProvider,
+      Object.fromEntries(Object.entries(one).reverse()),
+      { ...one, name: "Newer", updatedAt: undefined, siteUrl: `${one.siteUrl}/`, username: ` ${one.username} `, connectionId: ` ${one.connectionId} ` },
+    ];
+    for (const [first, newer] of [...kept.map((newer) => [one, newer]), [withoutProvider, one]]) {
+      const h = setup(site("two"), first);
+      h.whileTheSiteIsAsked(() => h.setRow({ instances: [site("two"), newer] }));
+      const saved = await h.save({ orgId: "org-3", runBy: "user-3" });
+      const { username, lastValidatedAt, updatedAt } = saved;
+      const binding = newer === unbound ? { orgId: "org-3", runBy: "user-3" } : {};
+      expect(saved).toEqual({ ...newer, ...NAMED, username, lastValidatedAt, updatedAt, ...binding });
+      expect(h.row()).toEqual({ instances: [site("two"), saved] });
+    }
+  });
+
+  it("of two saves of one new connection at the same time, the one that comes to be stored second is refused", async () => {
+    for (const [first, second] of [[0, 1], [1, 0]]) {
+      const h = setup(site("two"));
+      const credentials = await h.nango.getNangoCredentials();
+      let goOn = () => {};
+      const firstIsStored = new Promise<void>((resolve) => {
+        goOn = resolve;
+      });
+      let asked = 0;
+      h.nango.getNangoCredentials.mockImplementation(async () => {
+        if (asked++ === second) await firstIsStored;
+        return credentials;
+      });
+      const saves = [h.save(), h.save()];
+      const saved = await saves[first];
+      const stored = h.row();
+      expect(asked).toBe(2);
+      expect(saved).toMatchObject(NAMED);
+      expect(stored).toEqual({ loggingEnabled: true, instances: [saved, site("two")] });
+      goOn();
+      await expect(saves[second]).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ loggingEnabled: true, instances: [saved, site("two")] });
+      const again = await h.save();
+      expect(again).toMatchObject({ ...NAMED, id: saved.id });
+      expect(h.row()).toEqual({ loggingEnabled: true, instances: [again, site("two")] });
+    }
+  });
+
+  it.each(ORDERS)("two sites that share the connection: the first in the list is saved, the other one %s", async (order) => {
+    const h = setup(...inOrder(order, shared(), site("one")));
+    const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: order === "before" ? "two" : "one" });
+    expect(h.row().instances).toEqual(order === "before" ? [saved, site("one")] : [saved, shared()]);
+  });
+
+  it.each(ORDERS)("the saved id is one listed site after the save, the other site with it %s; the save is refused when that one gets the connection during it", async (order) => {
+    const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-two", updatedAt: undefined });
+    const half = { ...UNFINISHED, id: "one" };
+    const h = setup(half, ...inOrder(order, other, site("one")));
+    const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: "one" });
+    expect(h.row().instances).toEqual([half, saved]);
+    const instances = [half, ...inOrder(order, { ...other, connectionId: ONE.connectionId }, site("one"))];
+    h.setRow({ instances: [half, other, site("one")] });
+    h.whileTheSiteIsAsked(() => h.setRow({ instances }));
+    await expect(h.save()).rejects.toThrow(CHANGED);
+    expect(h.row()).toEqual({ instances });
+  });
+
+  it("writes the listed sites beside it in the form in which the list is read, and leaves an entry that is not listed as it is", async () => {
+    const odd = { name: " Site two ", siteUrl: "two.example/", connectionId: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: { field: 1 } };
+    for (const first of [[site("one")], []]) {
+      const h = setup(...first, site("two", odd), { ...UNFINISHED, name: " half ", updatedAt: 5 });
+      const saved = await h.save();
+      const { updatedAt } = saved;
+      const written = site("two", { connectionId: undefined, createdAt: updatedAt, updatedAt, orgId: undefined, runBy: "user-2", another: { field: 1 } });
+      expect(h.row().instances).toEqual([saved, written, { ...UNFINISHED, name: " half ", updatedAt: 5 }]);
+    }
+  });
+
+  it.each(["providerConfigKey", "connectionId"] as const)("compares, reads, stores and removes one form of the %s", async (field) => {
+    const blanks = ` ${ONE[field]} `;
+    for (const [stored, given] of [[blanks, ONE[field]], [ONE[field], blanks], [blanks, blanks]]) {
+      const h = setup(site("one", { [field]: stored }));
+      const saved = await h.save({ [field]: given });
+      expect(saved).toMatchObject({ ...NAMED, id: "one" });
+      expect(h.row().instances).toEqual([saved]);
+      expect(h.nango.getNangoCredentials).toHaveBeenCalledWith(ONE.providerConfigKey, ONE.connectionId);
+      h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+      await h.client.deleteWordPressInstance("one");
+      expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith(ONE.providerConfigKey, ONE.connectionId);
+    }
+  });
+
+  it.each(["  ", 42, null])("a stored connection id that is %j is none", async (connectionId) => {
+    const h = setup(site("two", { connectionId }));
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    const read = h.client.readWordPressInstanceById("two");
+    expect(read).toMatchObject({ id: "two", siteUrl: "https://two.example" });
+    expect(read?.connectionId).toBeUndefined();
+    const saved = await h.save({ connectionId: String(connectionId) });
+    expect(saved.id).not.toBe("two");
+    await h.client.deleteWordPressInstance("two");
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("an entry that is not complete lends a new site no id, blog connector or binding, and stays", async () => {
+    const half = { ...UNFINISHED, connectionId: ONE.connectionId, blogConnectorId: "a-blog", orgId: "org-2", runBy: "user-2" };
+    const h = setup(half);
+    const saved = await h.save();
+    expect(saved.id).not.toBe("unfinished");
+    expect([saved.blogConnectorId, saved.orgId, saved.runBy]).toEqual([undefined, undefined, undefined]);
+    expect(h.row().instances).toEqual([saved, half]);
+  });
+
+  it("a save without credentials in Nango, or on a host without `update`, is refused and writes nothing", async () => {
+    const h = setup(site("one"));
+    const stored = h.row();
+    h.nango.getNangoCredentials.mockResolvedValueOnce(null as never);
+    await expect(h.save()).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
+    expect(h.row()).toBe(stored);
+    expect(fetchMock).not.toHaveBeenCalled();
+    Object.assign(h.impl, { update: undefined });
+    h.nango.getNangoCredentials.mockClear();
+    await expect(h.save()).rejects.toThrow("cannot change one setting");
+    expect(h.nango.getNangoCredentials).not.toHaveBeenCalled();
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("one")] });
   });
 });
