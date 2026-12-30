@@ -253,6 +253,58 @@ describe("ensureWordPressAppPasswordReconciled", () => {
     expect(t.devInvalidateProbeCache).toHaveBeenCalledWith(wpInput.siteUrl);
   });
 
+  describe.each([
+    ["nothing is resolved", null, "local-pw", "local-pw"],
+    ["the stored password is a newer one", { username: "admin", password: "stale-pw" }, "local-pw", "local-pw"],
+    ["a new password is made", { username: "admin", password: "stale-pw" }, "stale-pw", FRESH_APP_PW],
+  ])("the check after the save, when %s", (_when, before, localPw, sent) => {
+    it.each([
+      [{ connectionId: "newer" }, { providerConfigKey: "another-provider" }, "another-provider/newer"],
+      [{ connectionId: "newer" }, {}, "cinatra-wordpress/newer"],
+      [{}, { providerConfigKey: "another-provider" }, "another-provider/wp-1"],
+      [{}, null, "cinatra-wordpress/wp-1"],
+    ])("asks the connection of the answer %j with the provider of the stored site %j", async (answer, stored, asked) => {
+      for (const lands of [true, false]) {
+        const t = makeDeps();
+        const held: Record<string, unknown> = { "cinatra-wordpress/wp-1": before };
+        t.getNangoCredentials.mockImplementation(async (provider: string, connection: string) => held[`${provider}/${connection}`] ?? null);
+        t.readInstanceById.mockReturnValue({ id: "wp-1", username: "admin", applicationPassword: localPw } as never);
+        t.docker.mockReturnValue({ code: 0, out: FRESH_APP_PW });
+        stubFetchStatus(401);
+        t.devSaveInstance.mockImplementation(async () => {
+          // The connection that has to be asked has the login only when it landed. The others say the opposite.
+          for (const provider of ["cinatra-wordpress", "another-provider"])
+            for (const connection of ["wp-1", "newer"]) held[`${provider}/${connection}`] = { username: "admin", password: lands ? "other-pw" : sent };
+          held[asked] = { username: "admin", password: lands ? sent : "other-pw" };
+          t.readInstanceById.mockReturnValue((stored && { id: "wp-1", ...stored }) as never);
+          return { id: "wp-1", ...answer };
+        });
+
+        const r = await ensureWordPressAppPasswordReconciled(t.deps, wpInput);
+
+        expect(r.working).toBe(lands);
+        expect(t.devSaveInstance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "wp-1", applicationPassword: sent }));
+        expect(t.devInvalidateProbeCache).toHaveBeenCalledTimes(lands ? 1 : 0);
+      }
+    });
+  });
+
+  it("an error while the stored site is read after the save does not end the check", async () => {
+    const t = makeDeps();
+    t.readInstanceById.mockReturnValueOnce({ id: "wp-1", username: "admin", applicationPassword: "local-pw" } as never);
+    t.readInstanceById.mockImplementationOnce(() => {
+      throw new Error("The settings cannot be read.");
+    });
+    t.devSaveInstance.mockResolvedValueOnce({ id: "wp-1", connectionId: "newer" } as never);
+    t.getNangoCredentials.mockResolvedValueOnce(null).mockResolvedValueOnce({ username: "admin", password: "local-pw" });
+
+    const r = await ensureWordPressAppPasswordReconciled(t.deps, wpInput);
+
+    expect(r).toMatchObject({ working: true, rotated: false });
+    expect(t.readInstanceById).toHaveBeenCalledTimes(2);
+    expect(t.getNangoCredentials).toHaveBeenLastCalledWith("cinatra-wordpress", "newer", { forceRefresh: true });
+  });
+
   it("a FAILED mint (wp-cli Error) never overwrites — no re-save", async () => {
     const t = makeDeps();
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: "stale-pw" });

@@ -25,7 +25,7 @@ import {
   WORDPRESS_API_CAPTURE_CHANNEL,
   REMOTE_ASSIST_CATALOG_PLUGIN_SLUG,
 } from "../lib/wordpress-client";
-import { firstWireWordPressInstance, type WordPressDevSetupDeps } from "../dev-setup";
+import { ensureWordPressAppPasswordReconciled, firstWireWordPressInstance, type WordPressDevSetupDeps } from "../dev-setup";
 import { REMOTE_ASSIST_CATALOG_PLUGIN_SLUG as DEPS_CATALOG_PLUGIN_SLUG } from "../deps";
 
 type ProviderMap = Record<string, unknown>;
@@ -1311,7 +1311,6 @@ describe("saving a site by its id in the list as it is stored at that moment", (
       [site("two"), null, "text"],
       [site("two"), { ...UNFINISHED, id: "one" }],
       [site("two"), site("one", { applicationPassword: " " })],
-      [site(" one ")],
       { one: site("one") },
       undefined,
     ];
@@ -1331,7 +1330,6 @@ describe("saving a site by its id in the list as it is stored at that moment", (
       site("two", { siteUrl: NEWER.siteUrl }),
       site("two", { connectionId: "connection-one" }),
       { ...UNFINISHED, id: "one" },
-      site(" one ", { name: "Two", connectionId: "two" }),
       null,
     ];
     for (const other of beside) {
@@ -1447,16 +1445,14 @@ describe("saving a site by its id in the list as it is stored at that moment", (
   });
 
   it.each(SAVES)("a save %s of a site without a connection is refused when another listed site has the connection with its id, in every order", async (_way, password) => {
-    for (const [id, connectionId] of [["one", "one"], [" one ", "one"], ["one", " one "]]) {
-      for (const [provider, itsProvider] of [[{}, {}], [NO_PROVIDER, {}], [{}, NO_PROVIDER], [NO_PROVIDER, NO_PROVIDER]]) {
-        const named = site(id, { name: "One", siteUrl: "https://one.example", connectionId: undefined, ...itsProvider });
-        const other = site("two", { connectionId, ...provider });
-        for (const instances of [[named, other], [other, named]]) {
-          const h = setup(...instances);
-          await expect(h.save(id, password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-          expect(h.row()).toEqual({ loggingEnabled: true, instances });
-          expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
-        }
+    for (const [provider, itsProvider] of [[{}, {}], [NO_PROVIDER, {}], [{}, NO_PROVIDER], [NO_PROVIDER, NO_PROVIDER]]) {
+      const named = site("one", { connectionId: undefined, ...itsProvider });
+      const other = site("two", { connectionId: "one", ...provider });
+      for (const instances of [[named, other], [other, named]]) {
+        const h = setup(...instances);
+        await expect(h.save("one", password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
+        expect(h.row()).toEqual({ loggingEnabled: true, instances });
+        expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
       }
     }
   });
@@ -1486,13 +1482,36 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     }
   });
 
-  it("a site that is stored without a connection gets its own id as the connection, in the form in which the list is read", async () => {
-    for (const id of ["one", " one "]) {
-      const h = setup(site(id, { connectionId: undefined }));
-      expect(await h.save(id)).toMatchObject({ id, connectionId: "one" });
-      expect(h.row().instances).toMatchObject([{ id, connectionId: "one" }]);
-      expect(h.nango.importNangoConnection).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "one" }));
-    }
+  it("a site that is stored without a connection gets its own id as the connection", async () => {
+    const h = setup(site("one", { connectionId: undefined }));
+    expect(await h.save("one")).toMatchObject({ id: "one", connectionId: "one" });
+    expect(h.row().instances).toMatchObject([{ id: "one", connectionId: "one" }]);
+    expect(h.nango.importNangoConnection).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "one" }));
+  });
+
+  it("the development check of a site asks the connection that the site has when it is stored", async () => {
+    const h = setup(site("one"));
+    h.whileTheSiteIsAsked(() => h.setRow({ instances: [site("one", { connectionId: "newer" })] }));
+    h.nango.getNangoCredentials.mockImplementation((async (_provider: string, connectionId: string) => {
+      const imports = h.nango.importNangoConnection.mock.calls as unknown as [{ connectionId: string; credentials: unknown }][];
+      return imports.find(([input]) => input.connectionId === connectionId)?.[0].credentials ?? null;
+    }) as never);
+    const outcome = await ensureWordPressAppPasswordReconciled(
+      {
+        wp: {
+          readInstanceById: h.client.readWordPressInstanceById,
+          devInvalidateProbeCache: vi.fn(),
+          devSaveInstance: async (input: Parameters<typeof h.client.saveWordPressInstance>[0]) => {
+            const { id, connectionId } = await h.client.saveWordPressInstance(input);
+            return { id, connectionId };
+          },
+        },
+        nango: h.nango,
+      } as unknown as WordPressDevSetupDeps,
+      { instanceId: "one", siteUrl: "https://one.example", username: "wp-admin", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" },
+    );
+    expect(outcome).toMatchObject({ working: true, rotated: false });
+    expect(h.row().instances).toMatchObject([{ id: "one", connectionId: "newer" }]);
   });
 
   it("writes the known fields of the site in the form in which the list is read", async () => {

@@ -159,6 +159,25 @@ async function verifyWordPressNangoBothHalves(
 }
 
 /**
+ * The connection to which a save sent the login: the one in its answer. The
+ * answer does not have the provider, so that one is read from the stored site.
+ * Never throws: without a stored site it is the known provider.
+ */
+function connectionAfterSave(
+  deps: WordPressDevSetupDeps,
+  known: { providerConfigKey: string; connectionId: string },
+  saved: { id: string; connectionId?: string } | undefined,
+): { providerConfigKey: string; connectionId: string } {
+  let providerConfigKey = known.providerConfigKey;
+  try {
+    providerConfigKey = (saved && deps.wp.readInstanceById(saved.id)?.providerConfigKey) ?? providerConfigKey;
+  } catch {
+    // The check goes on with the known provider.
+  }
+  return { providerConfigKey, connectionId: saved?.connectionId ?? known.connectionId };
+}
+
+/**
  * Reconcile a WordPress instance's stored application password — runs on EVERY
  * wire (reuse path included). Reuse-first / probe-then-rotate:
  *   1. Resolve the stored Basic creds from Nango (forceRefresh — bypass the
@@ -216,8 +235,9 @@ export async function ensureWordPressAppPasswordReconciled(
     const localOnly = deps.wp.readInstanceById(input.instanceId);
     const localOnlyPw = localOnly?.applicationPassword?.trim() || "";
     if (localOnlyPw) {
+      let saved: { id: string; connectionId?: string } | undefined;
       try {
-        await deps.wp.devSaveInstance?.({
+        saved = await deps.wp.devSaveInstance?.({
           id: input.instanceId,
           siteUrl: input.siteUrl,
           username: localOnly?.username ?? input.username,
@@ -228,7 +248,7 @@ export async function ensureWordPressAppPasswordReconciled(
       }
       const reSynced = await verifyWordPressNangoBothHalves(
         deps,
-        input,
+        connectionAfterSave(deps, input, saved),
         localOnly?.username ?? input.username,
         localOnlyPw,
       );
@@ -263,8 +283,9 @@ export async function ensureWordPressAppPasswordReconciled(
   const local = deps.wp.readInstanceById(input.instanceId);
   const localPw = local?.applicationPassword?.trim() || "";
   if (localPw && localPw !== resolved.password) {
+    let saved: { id: string; connectionId?: string } | undefined;
     try {
-      await deps.wp.devSaveInstance?.({
+      saved = await deps.wp.devSaveInstance?.({
         id: input.instanceId,
         siteUrl: input.siteUrl,
         username: local?.username ?? input.username,
@@ -273,7 +294,12 @@ export async function ensureWordPressAppPasswordReconciled(
     } catch {
       return { working: false, rotated: false, note: "re-sync-failed" };
     }
-    const reSynced = await verifyWordPressNangoBothHalves(deps, input, local?.username ?? input.username, localPw);
+    const reSynced = await verifyWordPressNangoBothHalves(
+      deps,
+      connectionAfterSave(deps, input, saved),
+      local?.username ?? input.username,
+      localPw,
+    );
     if (!reSynced) {
       return { working: false, rotated: false, note: "nango-sync-failed (re-sync of local credential did not land)" };
     }
@@ -287,8 +313,9 @@ export async function ensureWordPressAppPasswordReconciled(
     return { working: false, rotated: false, note: "mint-failed (kept existing)" };
   }
 
+  let saved: { id: string; connectionId?: string } | undefined;
   try {
-    await deps.wp.devSaveInstance?.({
+    saved = await deps.wp.devSaveInstance?.({
       id: input.instanceId,
       siteUrl: input.siteUrl,
       username: input.username,
@@ -302,7 +329,7 @@ export async function ensureWordPressAppPasswordReconciled(
 
   // BOTH-HALVES verify — the save syncs Nango best-effort, so confirm Nango now
   // holds the fresh credential (forceRefresh bypasses the cred cache).
-  const synced = await verifyWordPressNangoBothHalves(deps, input, input.username, fresh);
+  const synced = await verifyWordPressNangoBothHalves(deps, connectionAfterSave(deps, input, saved), input.username, fresh);
   if (!synced) {
     // Row rotated but Nango did NOT — out of sync; the next boot's churn guard
     // re-syncs from local (no re-mint).
