@@ -1835,3 +1835,86 @@ describe("the local-development save in the list as it is stored at that moment"
     expect(outcome).toMatchObject({ ok: true, instanceId: added.id });
   });
 });
+
+describe("one setting is changed in the settings as they are stored at that moment", () => {
+  const stored = (id: string, more: Record<string, unknown> = {}) => ({
+    ...INSTANCE,
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    providerConfigKey: "cinatra-wordpress",
+    connectionId: `connection-${id}`,
+    ...more,
+  });
+  const HALF = { id: "one", siteUrl: "https://half.example", another: 1 };
+
+  /** The plain read answers a list without sites; what is stored is only seen by a change. */
+  function setup(row: Record<string, unknown>) {
+    const config = buildConfigStore(structuredClone({ wordpress: row }));
+    const impl = { ...config.impl, read: () => ({ instances: [] }) as unknown };
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": impl,
+      "nango-system": buildNango(),
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    return { client: createWordPressClient(ctx), impl, row: () => config.store.wordpress };
+  }
+
+  it("the log switch keeps everything else as it is stored, but no password", async () => {
+    for (const instances of [[stored("two", { name: " Two " }), null, HALF], { one: 1 }, undefined]) {
+      const h = setup({ another: 1, instances, applicationPassword: "app-pass-3" });
+      for (const loggingEnabled of [false, true]) {
+        await h.client.saveWordPressLoggingSettings(loggingEnabled);
+        expect(h.row()).toEqual({ another: 1, instances, loggingEnabled });
+        expect(h.row()).not.toHaveProperty("applicationPassword");
+      }
+    }
+  });
+
+  it("the choice of a blog connector changes its site and keeps the rest", () => {
+    const h = setup({ another: 1, loggingEnabled: false, applicationPassword: "app-pass-9", instances: [stored("two", { blogConnectorId: "b" }), null, HALF, stored("one", { another: 1 })] });
+    for (const [choice, blogConnectorId] of [[" a ", "a"], ["default", undefined], ["c", "c"], ["", undefined]] as const) {
+      h.client.setWordPressInstanceBlogConnector("one", choice);
+      expect(h.row()).toEqual({
+        another: 1,
+        loggingEnabled: false,
+        instances: [stored("two", { blogConnectorId: "b" }), null, HALF, stored("one", { another: 1, blogConnectorId })],
+      });
+    }
+  });
+
+  it("the choice changes every listed site with the id", () => {
+    const [first, second] = [stored("one", { another: 1 }), stored("one", { another: 2, blogConnectorId: "b" })];
+    const h = setup({ instances: [first, { ...HALF, id: "one" }, second] });
+    h.client.setWordPressInstanceBlogConnector("one", "a");
+    expect(h.row()).toEqual({ instances: [{ ...first, blogConnectorId: "a" }, { ...HALF, id: "one" }, { ...second, blogConnectorId: "a" }] });
+  });
+
+  it("the choice writes the listed sites in the form in which the list is read", () => {
+    const odd = { name: " Site ", siteUrl: "two.example/", connectionId: 5, blogConnectorId: 5, runBy: " user-2 " };
+    const read = { name: "Site", siteUrl: "https://two.example", connectionId: undefined, blogConnectorId: undefined, runBy: "user-2" };
+    const h = setup({ instances: [stored("two", odd), stored("one", odd)] });
+    h.client.setWordPressInstanceBlogConnector("one", "a");
+    expect(h.row()).toEqual({ instances: [stored("two", read), stored("one", { ...read, blogConnectorId: "a" })] });
+  });
+
+  it("the choice for a site that the list does not have is refused, and writes nothing", () => {
+    for (const instances of [[stored("two"), null], [HALF], undefined]) {
+      const h = setup({ instances });
+      const row = h.row();
+      expect(() => h.client.setWordPressInstanceBlogConnector("one", "a")).toThrow('WordPress instance "one" not found.');
+      expect(h.row()).toBe(row);
+      expect(row).toEqual({ instances });
+    }
+  });
+
+  it("a host that cannot change one setting gets an error, and nothing is written", async () => {
+    const h = setup({ instances: [stored("one")] });
+    const row = h.row();
+    Object.assign(h.impl, { update: undefined });
+    await expect(h.client.saveWordPressLoggingSettings(false)).rejects.toThrow("cannot change one setting");
+    expect(() => h.client.setWordPressInstanceBlogConnector("one", "a")).toThrow("cannot change one setting");
+    expect(h.row()).toBe(row);
+    expect(row).toEqual({ instances: [stored("one")] });
+  });
+});

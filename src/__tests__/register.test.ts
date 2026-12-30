@@ -756,8 +756,8 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     const { registerProvider } = activateCapturing({
       "@cinatra-ai/host:connector-config": {
         read: <T,>(id: string, fallback: T): T => (store[id] as T) ?? fallback,
-        write: (id: string, value: unknown) => {
-          store[id] = value;
+        update: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+          store[id] = change({ ...(store[id] as Record<string, unknown>) });
         },
       },
     });
