@@ -777,7 +777,6 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     );
   }
 
-  /** Such a site as the row has it now, complete or not. */
   /** A failure to remove a connection does not stop the save. */
   function warnNotRemoved(err: unknown) {
     console.warn(

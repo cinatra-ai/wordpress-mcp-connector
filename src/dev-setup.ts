@@ -381,8 +381,8 @@ export async function firstWireWordPressInstance(
   }
 
   const providerConfigKey = deps.nango.providerConfigKeys.wordpress;
-  // Neither save names an id: the site is not stored yet. A validated save that
-  // throws stored nothing, and the fallback takes a site that is at this address.
+  // Neither save names an id: the site is not stored yet. A site that
+  // cannot be checked is not stored, and the fallback takes a site at this address.
 
   const maxAttempts = Math.max(1, retry.maxAttempts ?? 4);
   const backoffMsForAttempt = retry.backoffMsForAttempt ?? defaultBackoffMsForAttempt;
