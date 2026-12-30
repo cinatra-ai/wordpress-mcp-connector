@@ -121,14 +121,14 @@ describe("cinatra/dev/services/compose.yml", () => {
         address: byDefault(changed.wordpress.environment?.WP_DEV_URL),
       };
     };
-    const byPrefix = { names: ["preview-1", "preview-db-1"] };
+    const byPrefix = { names: ["cinatra-preview-1", "cinatra-preview-db-1"] };
     const unchanged = fields({});
     const [[site], database] = unchanged.ports;
     expect(site).toContain(" 8080 -> 80/tcp");
     const byPort = { ports: [[site.replace(" 8080 ", " 9123 ")], database], address: "http://localhost:9123" };
-    expect(fields({ [prefix]: "preview" })).toEqual({ ...unchanged, ...byPrefix });
+    expect(fields({ [prefix]: "cinatra-preview" })).toEqual({ ...unchanged, ...byPrefix });
     expect(fields({ [httpPort]: "9123" })).toEqual({ ...unchanged, ...byPort });
-    expect(fields({ [prefix]: "preview", [httpPort]: "9123" })).toEqual({ ...byPrefix, ...byPort });
+    expect(fields({ [prefix]: "cinatra-preview", [httpPort]: "9123" })).toEqual({ ...byPrefix, ...byPort });
   });
 
   it("is complete in itself: no include and no extends", () => {

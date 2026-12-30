@@ -575,6 +575,11 @@ function validPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
+/** The host reaches only containers named `cinatra-<words>-<number>`. */
+function validContainerPrefix(prefix: string): boolean {
+  return /^cinatra(?:-[a-z0-9]+)+$/.test(prefix);
+}
+
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   try {
@@ -583,6 +588,9 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
       return { status: "skipped", reason: "the container prefix and the HTTP port of the development services could not be read" };
     }
     const { devContainerPrefix, devHttpPort } = overrides;
+    if (devContainerPrefix && !validContainerPrefix(devContainerPrefix)) {
+      return { status: "skipped", reason: "Invalid prefix for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX (see cinatra/dev/README.md of the wordpress-mcp-connector folder)" };
+    }
     if (devHttpPort && !validPort(devHttpPort)) {
       return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT" };
     }
@@ -624,7 +632,7 @@ async function autoSetupLocalWordPress(ctx: ExtensionDevSetupContext, site: DevS
   ) {
     return {
       status: "skipped",
-      reason: "plugin clone missing at dev/wordpress-plugin/cinatra.php. Run `cinatra setup dev` first.",
+      reason: "the Cinatra plugin is missing in the WordPress container (see cinatra/dev/README.md of the wordpress-mcp-connector folder)",
     };
   }
   // WP install: if not installed yet, skip (the operator runs it once;

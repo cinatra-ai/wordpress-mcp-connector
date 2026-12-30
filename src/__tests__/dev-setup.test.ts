@@ -130,14 +130,14 @@ describe("runDevSetup", () => {
 
   it("uses the Compose prefix and HTTP port throughout setup", async () => {
     const { result, helpers, docker, save, mintDevConnectCredential, log } = await start(() => ({
-      devContainerPrefix: "alternate",
+      devContainerPrefix: "cinatra-alternate-2",
       devHttpPort: "9180",
     }));
     const siteUrl = "http://localhost:9180";
     expect(result).toMatchObject({ status: "created", siteUrl });
-    expect(helpers.probeDockerContainer).toHaveBeenCalledWith("alternate-1");
+    expect(helpers.probeDockerContainer).toHaveBeenCalledWith("cinatra-alternate-2-1");
     expect(helpers.probeHttp).toHaveBeenCalledWith(siteUrl + "/");
-    expect(new Set(docker.mock.calls.map(([container]) => container))).toEqual(new Set(["alternate-1"]));
+    expect(new Set(docker.mock.calls.map(([container]) => container))).toEqual(new Set(["cinatra-alternate-2-1"]));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ siteUrl }));
     expect(mintDevConnectCredential).toHaveBeenCalledWith("wordpress", siteUrl);
     const calls = [helpers.probeDockerContainer, helpers.probeHttp, docker, save, mintDevConnectCredential, log]
@@ -231,6 +231,41 @@ describe("runDevSetup", () => {
     expect(vi.mocked(deps.log).mock.calls.flat().join("\n")).not.toContain("private host error");
   });
 
+  it.each(["alternate", "cinatra", "cinatra-", "cinatra-WP", "cinatra_wp", "cinatra--wp", "my-cinatra-wp", "cinatra-wp/x"])("skips the container prefix %s, which the host cannot reach, before probing", async (devContainerPrefix) => {
+    const { result, helpers, docker } = await start(() => ({ devContainerPrefix }));
+    expect(result).toEqual({
+      status: "skipped",
+      reason: "Invalid prefix for CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX (see cinatra/dev/README.md of the wordpress-mcp-connector folder)",
+    });
+    expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
+    expect(helpers.probeHttp).not.toHaveBeenCalled();
+    expect(docker).not.toHaveBeenCalled();
+  });
+
+  it("makes a new password for a stored site in the configured container only", async () => {
+    const { deps, docker, getNangoCredentials } = makeDeps();
+    docker.mockReturnValue({ code: 0, out: "test-password" });
+    getNangoCredentials.mockResolvedValue({ username: "admin", password: "test-password" });
+    stubFetchStatus(401);
+    const site = { id: "wp-7", siteUrl: "http://localhost:9180", username: "admin" };
+    vi.mocked(deps.wp.listInstances).mockReturnValue([site] as never);
+    const providers: Record<string, unknown> = {
+      "@cinatra-ai/host:connector-config": { resolveEnvOverrides: () => ({ devContainerPrefix: "cinatra-alternate", devHttpPort: "9180" }) },
+      "@cinatra-ai/host:wordpress-mcp": deps.wp,
+      "@cinatra-ai/host:wordpress-widget-auth": deps.widgetAuth,
+      "nango-system": { ...deps.nango, isNangoConfigured: () => true },
+    };
+    const result = await runDevSetup({
+      ...deps,
+      browserBaseUrl: "http://localhost:3000",
+      mintDevConnectCredential: () => null,
+      capabilities: { resolveProviders: (id: string) => [{ packageName: "host", impl: providers[id] }] },
+    } as unknown as Parameters<typeof runDevSetup>[0]);
+    expect(result).toMatchObject({ siteUrl: site.siteUrl });
+    expect(docker.mock.calls.filter(([, args]) => (args as string[]).includes("application-password"))).not.toEqual([]);
+    expect(new Set(docker.mock.calls.map(([container]) => container))).toEqual(new Set(["cinatra-alternate-1"]));
+  });
+
   it.each(["0", "65536", "1.5", "1e2", "bad"])("skips invalid HTTP port %s before probing", async (devHttpPort) => {
     const { result, helpers, docker } = await start(() => ({ devHttpPort }));
     expect(result).toEqual({
@@ -240,6 +275,16 @@ describe("runDevSetup", () => {
     expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
     expect(helpers.probeHttp).not.toHaveBeenCalled();
     expect(docker).not.toHaveBeenCalled();
+  });
+
+  it("points to the README when the plugin is missing in the container", async () => {
+    const { deps, docker } = makeDeps();
+    docker.mockReturnValue({ code: 1, out: "" });
+    const capabilities = { resolveProviders: () => [{ packageName: "host", impl: { resolveEnvOverrides: () => ({}) } }] };
+    expect(await runDevSetup({ helpers: deps.helpers, capabilities } as unknown as Parameters<typeof runDevSetup>[0])).toEqual({
+      status: "skipped",
+      reason: "the Cinatra plugin is missing in the WordPress container (see cinatra/dev/README.md of the wordpress-mcp-connector folder)",
+    });
   });
 
   it("points to the connector's development services when the container is stopped", async () => {

@@ -12,7 +12,7 @@ Set a variable in the shell or in `cinatra/dev/services/.env` (git ignores the f
 |---|---|---|
 | `CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT` | `8080` | Port of WordPress on this machine; set it before the first start, WordPress stores its address |
 | `WORDPRESS_DEV_DB_PORT` | `3307` | Port of MariaDB on this machine |
-| `CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX` | `cinatra-wordpress` | Start of every container name |
+| `CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX` | `cinatra-wordpress` | Start of every container name: `cinatra-` and then lower-case letters, digits and single hyphens; Cinatra reaches no container with another name |
 | `WORDPRESS_DEV_ADMIN_PASSWORD` | `admin` | Password of the WordPress user `admin`; set it before the first start |
 | `WORDPRESS_DEV_DB_PASSWORD` | `wordpress` | Password of the database user `wordpress`; set it before the first start |
 | `WORDPRESS_DEV_DB_ROOT_PASSWORD` | `wordpress-root` | Password of the database user `root`; set it before the first start |
