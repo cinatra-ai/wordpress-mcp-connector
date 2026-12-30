@@ -386,6 +386,9 @@ export type WordPressClient = {
   installCatalogPluginRemote(instanceId: string): Promise<InstallCatalogPluginOutcome>;
 };
 
+/** A site after a save that has named its connection. */
+type SavedInstance = WordPressInstanceSettings & { connectionId: string };
+
 /**
  * Build the connector-owned WordPress client. Construction does NO host-service
  * resolution and NO I/O (probe-safe — the loader's hot-update probe may build
@@ -682,11 +685,17 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   /**
-   * The connection of a site that has none yet: its own id, without the blanks around it, as the list is read. It is
-   * refused when another listed site has it already.
+   * The connection that a save stores for a site: the one it has, or its own id without the blanks around it. The
+   * save is refused when that is empty, or when another listed site has it under the same provider.
    */
-  function firstConnection(site: { id: string; providerConfigKey?: string }, entries: WordPressInstanceSettings[]) {
-    const connectionId = site.id.trim();
+  function connectionOfSave(
+    site: { id: string; providerConfigKey?: string; connectionId?: string },
+    entries: WordPressInstanceSettings[],
+  ) {
+    const connectionId = site.connectionId ?? site.id.trim();
+    if (!connectionId) {
+      throw new Error("The WordPress site was not saved, because it has no connection and its id is blank.");
+    }
     const providerOf = (entry: { providerConfigKey?: string }) =>
       entry.providerConfigKey ?? nango().providerConfigKeys.wordpress;
     const taken = entries.some(
@@ -939,7 +948,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // otherwise preserve the existing pair unchanged. A new row with an
     // incomplete supplied binding simply has no binding.
     const suppliedBinding = completeBinding(input);
-    let nextInstance: WordPressInstanceSettings | undefined;
+    let nextInstance: SavedInstance | undefined;
     changeInstances((instances) => {
       const entries = instances.map((instance) => readEntry(instance, timestamp));
       // The listed sites with this id are still the ones that were stored when the save began.
@@ -955,7 +964,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         username: input.username.trim(),
         applicationPassword,
         providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? firstConnection(existing ?? { id: instanceId }, entries),
+        connectionId: connectionOfSave(existing ?? { id: instanceId }, entries),
         lastValidatedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
@@ -1050,7 +1059,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // An id that is given has to be the one of a listed site. Only a save without an id adds a site.
     const givenId = input.id || undefined;
     const newId = randomUUID();
-    let nextInstance: WordPressInstanceSettings | undefined;
+    let nextInstance: SavedInstance | undefined;
     instancesChanger()((instances) => {
       const entries = instances.map((instance) => readEntry(instance, timestamp));
       const place = entries.findIndex(
@@ -1068,7 +1077,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         username,
         applicationPassword,
         providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? firstConnection(existing ?? { id }, entries),
+        connectionId: connectionOfSave(existing ?? { id }, entries),
         // This row was NOT network-validated.
         lastValidatedAt: undefined,
         createdAt: existing?.createdAt ?? timestamp,
@@ -1627,7 +1636,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     }
   }
 
-  async function syncWordPressInstanceToNango(instance: WordPressInstanceSettings) {
+  /** Stores the login of a saved site at the connection that its save has named. */
+  async function syncWordPressInstanceToNango(instance: SavedInstance) {
     if (!nango().isNangoConfigured()) {
       return;
     }
@@ -1641,7 +1651,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     await nango().importNangoConnection({
       connectorKey: "wordpress",
       providerConfigKey: instance.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: instance.connectionId ?? instance.id,
+      connectionId: instance.connectionId,
       credentials: {
         type: "BASIC",
         username: instance.username,
@@ -1668,7 +1678,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     await connectionGate()
       .resolveOrSeedInstanceIdentity({
         connectorKey: "wordpress",
-        connectionId: instance.connectionId ?? instance.id,
+        connectionId: instance.connectionId,
         binding: { orgId: instance.orgId, runBy: instance.runBy },
       })
       .catch((err) => {

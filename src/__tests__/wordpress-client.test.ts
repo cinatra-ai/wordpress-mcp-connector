@@ -1330,7 +1330,6 @@ describe("saving a site by its id in the list as it is stored at that moment", (
   it.each(SAVES)("a save %s changes the site it names and keeps the others, in every order", async (_way, password) => {
     const beside = [
       site("two", { siteUrl: NEWER.siteUrl }),
-      site("two", { connectionId: "connection-one" }),
       { ...UNFINISHED, id: "one" },
       null,
     ];
@@ -1435,7 +1434,7 @@ describe("saving a site by its id in the list as it is stored at that moment", (
 
   it("the saved id is one listed site after the save, in every order; the save is refused when these sites change during it", async () => {
     const half = { ...UNFINISHED, id: "one" };
-    const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-two", applicationPassword: "app-pass-2", updatedAt: undefined });
+    const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-other", applicationPassword: "app-pass-2", updatedAt: undefined });
     for (const both of [[other, site("one")], [site("one"), other]]) {
       const h = setup(half, ...both, site("two"));
       const saved = await h.save("one");
@@ -1473,27 +1472,48 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     }
   });
 
-  it.each(SAVES)("a save %s of a site without a connection is refused when another listed site has the connection with its id, in every order", async (_way, password) => {
+  const TAKEN = "The WordPress site was not saved, because another site in the list has its connection.";
+  /** A site with the connection that it has, or gets from its id. */
+  const CONNECTIONS = [
+    [site("one"), "connection-one"],
+    [site("one", { connectionId: undefined }), "one"],
+    [site(" one ", { connectionId: undefined }), "one"],
+  ] as const;
+
+  it.each(SAVES)("a save %s is refused when another listed site has the connection that the site has or would get, in every order", async (_way, password) => {
     for (const [provider, itsProvider] of [[{}, {}], [NO_PROVIDER, {}], [{}, NO_PROVIDER], [NO_PROVIDER, NO_PROVIDER], [ANOTHER_PROVIDER, ANOTHER_PROVIDER]]) {
-      const named = site("one", { connectionId: undefined, ...itsProvider });
-      const other = site("two", { connectionId: "one", ...provider });
-      for (const instances of [[named, other], [other, named]]) {
-        const h = setup(...instances);
-        await expect(h.save("one", password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-        expect(h.row()).toEqual({ loggingEnabled: true, instances });
-        expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+      for (const [one, connectionId] of CONNECTIONS) {
+        const named = { ...one, ...itsProvider };
+        const other = site("two", { connectionId, ...provider });
+        for (const instances of [[named, other], [other, named]]) {
+          const h = setup(...instances);
+          await expect(h.save(named.id, password)).rejects.toThrow(TAKEN);
+          expect(h.row()).toEqual({ loggingEnabled: true, instances });
+          expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+        }
       }
     }
   });
 
-  it.each(SAVES)("a save %s of a site without a connection is refused when another site gets the connection with its id before it is stored", async (_way, password) => {
-    const named = site("one", { connectionId: undefined });
-    const h = setup(site("two"), named);
-    const instances = [site("two", { connectionId: "one" }), named];
-    h.whileTheSiteIsAsked(() => h.setRow({ instances }));
-    await expect(h.save("one", password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-    expect(h.row()).toEqual({ instances });
+  it.each(SAVES)("a save %s is refused when another site gets the connection that the site has or would get before it is stored", async (_way, password) => {
+    for (const [named, connectionId] of CONNECTIONS) {
+      const h = setup(site("two"), named);
+      const instances = [site("two", { connectionId }), named];
+      h.whileTheSiteIsAsked(() => h.setRow({ instances }));
+      await expect(h.save(named.id, password)).rejects.toThrow(TAKEN);
+      expect(h.row()).toEqual({ instances });
+      expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(SAVES)("a save %s of a site whose id is blank is refused when it has no connection", async (_way, password) => {
+    const named = site("  ", { connectionId: undefined });
+    const h = setup(named, site("two"));
+    await expect(h.save("  ", password)).rejects.toThrow("The WordPress site was not saved, because it has no connection and its id is blank.");
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [named, site("two")] });
     expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    h.setRow({ instances: [{ ...named, connectionId: "its-own" }] });
+    expect(await h.save("  ", password)).toMatchObject({ id: "  ", connectionId: "its-own" });
   });
 
   it("only a listed site with this connection and provider keeps it from another one", async () => {
@@ -1505,10 +1525,12 @@ describe("saving a site by its id in the list as it is stored at that moment", (
       [{}, site("one", { siteUrl: "https://two.example", connectionId: "one" })],
     ] as const;
     for (const [itsProvider, other] of rows) {
-      const h = setup(site("one", { connectionId: undefined, ...itsProvider }), other);
-      const saved = await h.save("one");
-      expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "one" });
-      expect(h.row().instances).toEqual("id" in other && other.id === "one" ? [saved] : [saved, other]);
+      for (const connectionId of [undefined, "one"]) {
+        const h = setup(site("one", { connectionId, ...itsProvider }), other);
+        const saved = await h.save("one");
+        expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "one" });
+        expect(h.row().instances).toEqual("id" in other && other.id === "one" ? [saved] : [saved, other]);
+      }
     }
   });
 
@@ -1676,18 +1698,32 @@ describe("the local-development save in the list as it is stored at that moment"
     }
   });
 
-  it("a site without a connection is refused when another listed site has the connection with its id, in every order", async () => {
-    const other = stored("two", { connectionId: "one" });
-    for (const named of ["one", " one "]) {
-      const site = stored(named, { siteUrl: LOCAL.siteUrl, connectionId: undefined });
-      for (const instances of [[site, other], [other, site]]) {
-        for (const id of [named, undefined]) {
-          const h = setup(instances);
-          await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-          expect(h.row()).toEqual({ ...REST, instances });
-          expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+  it("is refused when another listed site has the connection that the site has or would get, in every order", async () => {
+    for (const [named, own, connectionId] of [["one", "connection-one", "connection-one"], ["one", undefined, "one"], [" one ", undefined, "one"]] as const) {
+      const site = stored(named, { siteUrl: LOCAL.siteUrl, connectionId: own });
+      const others = [stored("two", { connectionId }), stored("two", { connectionId, providerConfigKey: undefined })];
+      // Two sites at the address: either one is refused.
+      if (own) others.push(stored("two", { connectionId, siteUrl: LOCAL.siteUrl }));
+      for (const other of others) {
+        for (const instances of [[site, other], [other, site]]) {
+          for (const id of [named, undefined]) {
+            const h = setup(instances);
+            await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
+            expect(h.row()).toEqual({ ...REST, instances });
+            expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+          }
         }
       }
+    }
+  });
+
+  it("is refused when the id of the site is blank and it has no connection", async () => {
+    const instances = [stored("  ", { siteUrl: LOCAL.siteUrl, connectionId: undefined }), stored("two")];
+    for (const id of ["  ", undefined]) {
+      const h = setup(instances);
+      await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because it has no connection and its id is blank.");
+      expect(h.row()).toEqual({ ...REST, instances });
+      expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
     }
   });
 
