@@ -1658,16 +1658,18 @@ describe("the local-development save in the list as it is stored at that moment"
 
   it("changes the first site at the address at its place and keeps its other fields and the others, in every order", async () => {
     const more = { siteUrl: `${LOCAL.siteUrl}/`, blogConnectorId: "a-blog", orgId: "org-1", runBy: "user-1", another: 1, lastValidatedAt: "2026-01-02T00:00:00.000Z", providerConfigKey: "another-provider" };
-    for (const [first, second] of [["one", "three"], ["three", "one"]]) {
-      const h = setup([stored("two"), stored(first, more), HALF, stored(second, LOCAL)]);
+    const one = stored("one", more);
+    const three = stored("three", LOCAL);
+    for (const [first, second] of [[one, three], [three, one]]) {
+      const h = setup([stored("two"), first, HALF, second]);
       const saved = await h.save();
-      expect(saved).toEqual({ ...stored(first, more), ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt });
-      expect(saved.updatedAt).not.toBe(stored(first).updatedAt);
-      expect(h.row()).toEqual({ ...REST, instances: [stored("two"), saved, HALF, stored(second, LOCAL)] });
+      expect(saved).toEqual({ ...first, ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt });
+      expect(saved.updatedAt).not.toBe(first.updatedAt);
+      expect(h.row()).toEqual({ ...REST, instances: [stored("two"), saved, HALF, { ...second, siteUrl: LOCAL.siteUrl }] });
       expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          providerConfigKey: "another-provider",
-          connectionId: `connection-${first}`,
+          providerConfigKey: first.providerConfigKey,
+          connectionId: first.connectionId,
           credentials: { type: "BASIC", username: LOCAL.username, password: LOCAL.applicationPassword },
         }),
       );
@@ -1675,16 +1677,26 @@ describe("the local-development save in the list as it is stored at that moment"
   });
 
   it("a site without a connection is refused when another listed site has the connection with its id, in every order", async () => {
-    const named = stored("one", { siteUrl: LOCAL.siteUrl, connectionId: undefined });
     const other = stored("two", { connectionId: "one" });
-    for (const instances of [[named, other], [other, named]]) {
-      for (const id of ["one", undefined]) {
-        const h = setup(instances);
-        await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-        expect(h.row()).toEqual({ ...REST, instances });
-        expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    for (const named of ["one", " one "]) {
+      const site = stored(named, { siteUrl: LOCAL.siteUrl, connectionId: undefined });
+      for (const instances of [[site, other], [other, site]]) {
+        for (const id of [named, undefined]) {
+          const h = setup(instances);
+          await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
+          expect(h.row()).toEqual({ ...REST, instances });
+          expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+        }
       }
     }
+  });
+
+  it("the first connection of a site is its id without the blanks around it", async () => {
+    const h = setup([stored(" one ", { siteUrl: LOCAL.siteUrl, connectionId: undefined }), stored("two")]);
+    const saved = await h.save({ id: " one " });
+    expect(saved).toMatchObject({ id: " one ", connectionId: "one" });
+    expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two")] });
+    expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "one" }));
   });
 
   it("changes the first site with the id it names, which stays the only listed one with this id, in every order", async () => {
