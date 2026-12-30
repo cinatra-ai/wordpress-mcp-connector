@@ -680,6 +680,21 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     );
   }
 
+  /** The connection of a site that has none yet: its own id. It is refused when another listed site has it already. */
+  function firstConnection(site: { id: string; providerConfigKey?: string }, entries: WordPressInstanceSettings[]) {
+    const providerOf = (entry: { providerConfigKey?: string }) =>
+      entry.providerConfigKey ?? nango().providerConfigKeys.wordpress;
+    const taken = entries.some(
+      (entry) =>
+        isComplete(entry) &&
+        entry.id !== site.id &&
+        entry.connectionId === site.id &&
+        providerOf(entry) === providerOf(site),
+    );
+    if (taken) throw new Error("The WordPress site was not saved, because another site in the list has its connection.");
+    return site.id;
+  }
+
   function getWordPressAPISettings() {
     const settings = readSettings();
     return {
@@ -865,9 +880,21 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     orgId?: string;
     runBy?: string;
   }) {
-    const current = getWordPressAPISettings();
-    const existing = input.id ? current.instances.find((instance) => instance.id === input.id) : null;
-    const applicationPassword = input.applicationPassword?.trim() || existing?.applicationPassword || "";
+    const changeInstances = instancesChanger();
+    // An id that is given has to be the one of a listed site, now and when the site is stored. Only a save without
+    // an id adds a site.
+    const givenId = input.id || undefined;
+    const isNamed = (instance: WordPressInstanceSettings) => {
+      const site = readEntry(instance);
+      return site.id === givenId && isComplete(site);
+    };
+    const found = givenId ? storedSites(changeInstances).filter(isNamed) : [];
+    if (givenId && !found.length) {
+      throw new Error("The WordPress site was not saved, because it was removed in the meantime.");
+    }
+    const before = decidedOn(found);
+    const known = found.length ? readEntry(found[0]) : undefined;
+    const applicationPassword = input.applicationPassword?.trim() || known?.applicationPassword || "";
 
     if (!applicationPassword) {
       throw new Error("Enter an application password to continue.");
@@ -880,48 +907,53 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     });
 
     const timestamp = new Date().toISOString();
-    const instanceId = input.id?.trim() || randomUUID();
-    const nextBlogConnectorId =
-      input.blogConnectorId !== undefined
-        ? (input.blogConnectorId.trim() || undefined)
-        : existing?.blogConnectorId;
+    const instanceId = givenId ?? randomUUID();
     // Multi-tenant install→org binding (cinatra#274). Treat {orgId, runBy} as an
     // ATOMIC unit: only adopt the supplied binding when BOTH are present (never
     // mix a new runBy with a stale orgId, e.g. a session with no active org);
     // otherwise preserve the existing pair unchanged. A new row with an
     // incomplete supplied binding simply has no binding.
     const suppliedBinding = completeBinding(input);
-    const nextOrgId = suppliedBinding?.orgId ?? existing?.orgId;
-    const nextRunBy = suppliedBinding?.runBy ?? existing?.runBy;
-    const nextInstance: WordPressInstanceSettings = {
-      id: instanceId,
-      name: validated.detectedSiteTitle || validated.siteUrl,
-      siteUrl: validated.siteUrl,
-      username: input.username.trim(),
-      applicationPassword,
-      providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: existing?.connectionId ?? instanceId,
-      lastValidatedAt: timestamp,
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      // Preserve site-specific blog-connector binding across edit-save (when
-      // caller doesn't pass an override, inherit from existing). Without this,
-      // the JSON-blob save path would silently drop the field on every edit.
-      blogConnectorId: nextBlogConnectorId,
-      // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
-      // suppliedBinding above): a complete supplied pair sets it; otherwise the
-      // existing pair is inherited unchanged so an edit-without-session never
-      // drops — nor half-overwrites — a captured binding.
-      orgId: nextOrgId,
-      runBy: nextRunBy,
-    };
-
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: existing
-        ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances],
+    let nextInstance: WordPressInstanceSettings | undefined;
+    changeInstances((instances) => {
+      const entries = instances.map((instance) => readEntry(instance, timestamp));
+      // The listed sites with this id are still the ones that were stored when the save began.
+      if (givenId && decidedOn(instances.filter(isNamed)) !== before) throw new Error(CHANGED_MEANWHILE);
+      const place = givenId ? instances.findIndex(isNamed) : -1;
+      const existing: WordPressInstanceSettings | undefined = entries[place];
+      nextInstance = {
+        // The other stored fields stay as they are.
+        ...instances[place],
+        id: instanceId,
+        name: validated.detectedSiteTitle || validated.siteUrl,
+        siteUrl: validated.siteUrl,
+        username: input.username.trim(),
+        applicationPassword,
+        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+        connectionId: existing?.connectionId ?? firstConnection(existing ?? { id: instanceId }, entries),
+        lastValidatedAt: timestamp,
+        createdAt: existing?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        // Preserve site-specific blog-connector binding across edit-save (when
+        // caller doesn't pass an override, inherit from existing). Without this,
+        // the JSON-blob save path would silently drop the field on every edit.
+        blogConnectorId:
+          input.blogConnectorId !== undefined ? input.blogConnectorId.trim() || undefined : existing?.blogConnectorId,
+        // Multi-tenant install→org binding (cinatra#274), persisted atomically (see
+        // suppliedBinding above): a complete supplied pair sets it; otherwise the
+        // existing pair is inherited unchanged so an edit-without-session never
+        // drops — nor half-overwrites — a captured binding.
+        orgId: suppliedBinding?.orgId ?? existing?.orgId,
+        runBy: suppliedBinding?.runBy ?? existing?.runBy,
+      };
+      const others = instances.map((instance, index) => writeEntry(instance, entries[index]));
+      if (!existing) return [nextInstance, ...others];
+      // The saved id is one listed site.
+      return others
+        .with(place, nextInstance)
+        .filter((_, index) => index === place || !isComplete(entries[index]) || entries[index].id !== givenId);
     });
+    if (!nextInstance) throw new Error("The WordPress site was not saved.");
 
     await syncWordPressInstanceToNango(nextInstance).catch((err) => {
       // Best-effort Nango sync — the local instance row + the browser→cinatra
