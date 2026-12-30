@@ -200,8 +200,8 @@ type HostConnectorConfigShape = {
   write(connectorId: string, value: unknown): void;
   /**
    * Applies a change to the row as it is stored at that moment. It may run the change more than once, so a change
-   * only computes. When the change throws, nothing is written and the error comes back. Without `update` a save of a
-   * site fails.
+   * only computes. When the change throws, nothing is written and the error comes back. Without `update` a save
+   * and a removal of a site fail, and so do the log switch and the choice of a blog connector.
    */
   update?(connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>): void;
 };
@@ -424,10 +424,6 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
 
   function readSettings() {
     return connectorConfig().read<WordPressAPISettings>("wordpress", { instances: [] });
-  }
-
-  function writeSettings(value: WordPressAPISettings) {
-    connectorConfig().write("wordpress", value);
   }
 
   function isWordPressLoggingEnabled() {
@@ -1206,15 +1202,32 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   async function deleteWordPressInstance(instanceId: string) {
-    const current = getWordPressAPISettings();
-    const existing = current.instances.find((instance) => instance.id === instanceId);
-    if (existing?.providerConfigKey && existing.connectionId) {
-      await nango().deleteNangoConnection(existing.providerConfigKey, existing.connectionId);
+    const changeInstances = instancesChanger();
+    const goes = (site: WordPressInstanceSettings) => isComplete(site) && site.id === instanceId;
+    // A connection is its provider and its id. A listed site without one gets its own id as its connection when it is
+    // saved.
+    const connectionOf = (site: WordPressInstanceSettings) =>
+      JSON.stringify([
+        site.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+        site.connectionId ?? (isComplete(site) ? site.id : undefined),
+      ]);
+    const sites = storedSites(changeInstances).map((instance) => readEntry(instance));
+    const connected = sites.filter((site) => goes(site) && site.providerConfigKey && site.connectionId);
+    // Another entry has these, or they are removed already.
+    const skipped = new Set(connected.length ? sites.filter((site) => !goes(site)).map(connectionOf) : []);
+    // The connections go first: a site stays when the gateway reports an error, and a save that starts later finds no
+    // credentials for them, unless the gateway could not remove them.
+    for (const site of connected) {
+      if (!site.providerConfigKey || !site.connectionId || skipped.has(connectionOf(site))) continue;
+      await nango().deleteNangoConnection(site.providerConfigKey, site.connectionId);
+      skipped.add(connectionOf(site));
     }
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: current.instances.filter((instance) => instance.id !== instanceId),
-    });
+    changeInstances((instances) =>
+      instances.flatMap((instance) => {
+        const site = readEntry(instance);
+        return goes(site) ? [] : [writeEntry(instance, site)];
+      }),
+    );
   }
 
   /**
