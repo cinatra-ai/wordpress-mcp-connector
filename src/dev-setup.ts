@@ -180,7 +180,8 @@ function savedConnection(known: Connection, saved: SavedSite | undefined): Conne
  *   3. `unauthorized` (definite 401/403) ONLY → churn guard first (a local
  *      password differing from the stale Nango one means a PRIOR rotate's
  *      Nango sync failed → re-sync, no mint), else mint a fresh application
- *      password and re-save via the host's validated save.
+ *      password and re-save via the host's validated save. When another listed
+ *      site has the connection, that save is refused, so nothing is minted.
  *   4. BOTH-HALVES check: the host save syncs Nango best-effort, so read the
  *      credential back (forceRefresh) and equality-check username+password.
  *      On a verified rotate, evict the URL-keyed probe cache.
@@ -297,6 +298,19 @@ export async function ensureWordPressAppPasswordReconciled(
     deps.wp.devInvalidateProbeCache?.(input.siteUrl);
     return { working: true, rotated: false, note: "nango-resynced-from-local (no mint)" };
   }
+
+  // The save refuses a connection that another listed site has, so a new password would be lost at every boot.
+  const providerOf = (site: { providerConfigKey?: string }) =>
+    site.providerConfigKey ?? deps.nango.providerConfigKeys.wordpress;
+  const shared = deps.wp
+    .listInstances()
+    .some(
+      (site) =>
+        site.id !== input.instanceId &&
+        site.connectionId === input.connectionId &&
+        providerOf(site) === input.providerConfigKey,
+    );
+  if (shared) return { working: false, rotated: false, note: "connection-shared (kept existing)" };
 
   // Local and Nango agree (or no local pw) → genuinely stale → mint fresh.
   const fresh = mintWordPressAppPassword(deps.helpers);

@@ -1669,7 +1669,8 @@ describe("the local-development save in the list as it is stored at that moment"
   }
 
   it.each([undefined, ""])("a save with the id %j adds a site in front and takes the place of every entry at its address", async (id) => {
-    const h = setup([stored("two"), null, HALF, { ...HALF, siteUrl: LOCAL.siteUrl }]);
+    const atTheAddress = { ...HALF, siteUrl: LOCAL.siteUrl };
+    const h = setup([atTheAddress, stored("two"), null, atTheAddress, HALF, atTheAddress]);
     const saved = await h.save({ id });
     const { id: added, updatedAt } = saved;
     expect(["two", HALF.id, "", undefined]).not.toContain(added);
@@ -1683,11 +1684,12 @@ describe("the local-development save in the list as it is stored at that moment"
     const one = stored("one", more);
     const three = stored("three", LOCAL);
     for (const [first, second] of [[one, three], [three, one]]) {
-      const h = setup([stored("two"), first, HALF, second]);
+      const unlisted = { ...HALF, siteUrl: LOCAL.siteUrl };
+      const h = setup([unlisted, stored("two"), first, HALF, second]);
       const saved = await h.save();
       expect(saved).toEqual({ ...first, ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt });
       expect(saved.updatedAt).not.toBe(first.updatedAt);
-      expect(h.row()).toEqual({ ...REST, instances: [stored("two"), saved, HALF, { ...second, siteUrl: LOCAL.siteUrl }] });
+      expect(h.row()).toEqual({ ...REST, instances: [unlisted, stored("two"), saved, HALF, { ...second, siteUrl: LOCAL.siteUrl }] });
       expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           providerConfigKey: first.providerConfigKey,
@@ -1728,16 +1730,17 @@ describe("the local-development save in the list as it is stored at that moment"
   });
 
   it("the first connection of a site is its id without the blanks around it", async () => {
-    const h = setup([stored(" one ", { siteUrl: LOCAL.siteUrl, connectionId: undefined }), stored("two")]);
+    const elsewhere = stored("two", { connectionId: "one", providerConfigKey: "another-provider" });
+    const h = setup([stored(" one ", { siteUrl: LOCAL.siteUrl, connectionId: undefined }), elsewhere]);
     const saved = await h.save({ id: " one " });
     expect(saved).toMatchObject({ id: " one ", connectionId: "one" });
-    expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two")] });
+    expect(h.row()).toEqual({ ...REST, instances: [saved, elsewhere] });
     expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "one" }));
   });
 
   it("changes the first site with the id it names, which stays the only listed one with this id, in every order", async () => {
     const one = stored("one", { another: "one" });
-    const same = stored("one", { siteUrl: "https://other.example", updatedAt: undefined, another: "same" });
+    const same = stored("one", { siteUrl: "https://other.example", connectionId: "connection-same", updatedAt: undefined, another: "same" });
     for (const [first, second] of [[one, same], [same, one]]) {
       const h = setup([{ ...HALF, id: "one" }, first, second, stored("two")]);
       const saved = await h.save({ id: "one", name: " Local " });
@@ -1759,11 +1762,12 @@ describe("the local-development save in the list as it is stored at that moment"
   });
 
   it("writes the listed sites in the form in which the list is read", async () => {
-    const odd = { name: " Site two ", siteUrl: "two.example/", connectionId: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: 1 };
-    const h = setup([stored("42", { ...odd, siteUrl: LOCAL.siteUrl }), stored("two", odd)]);
+    const blanks = { username: ` ${INSTANCE.username} `, applicationPassword: ` ${INSTANCE.applicationPassword} `, providerConfigKey: " cinatra-wordpress " };
+    const odd = { ...blanks, name: " Site two ", siteUrl: "two.example/", connectionId: 5, createdAt: 5, updatedAt: undefined, blogConnectorId: 5, orgId: 5, runBy: " user-2 ", another: 1 };
+    const h = setup([stored("42", { ...odd, id: 42, siteUrl: LOCAL.siteUrl }), stored("two", odd)]);
     const saved = await h.save();
     const { updatedAt } = saved;
-    const read = { connectionId: undefined, createdAt: updatedAt, updatedAt, orgId: undefined, runBy: "user-2", another: 1 };
+    const read = { connectionId: undefined, createdAt: updatedAt, updatedAt, blogConnectorId: undefined, orgId: undefined, runBy: "user-2", another: 1 };
     expect(saved).toEqual({ ...stored("42", { ...LOCAL, ...read }), name: "Site two", connectionId: "42", lastValidatedAt: undefined });
     expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two", read)] });
   });

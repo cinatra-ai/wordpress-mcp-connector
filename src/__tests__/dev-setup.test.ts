@@ -290,6 +290,30 @@ describe("ensureWordPressAppPasswordReconciled", () => {
     });
   });
 
+  it("NO mint on a 401 when another listed site has the connection", async () => {
+    const other = { id: "wp-2", providerConfigKey: "cinatra-wordpress", connectionId: "wp-1" };
+    for (const [site, mints, providerConfigKey] of [
+      [other, 0, "cinatra-wordpress"],
+      [{ ...other, providerConfigKey: undefined }, 0, "cinatra-wordpress"],
+      [{ ...other, providerConfigKey: undefined }, 1, "another-provider"],
+      [{ ...other, providerConfigKey: "another-provider" }, 1, "cinatra-wordpress"],
+      [{ ...other, connectionId: "wp-2" }, 1, "cinatra-wordpress"],
+      [{ ...other, id: "wp-1" }, 1, "cinatra-wordpress"],
+    ] as const) {
+      const t = makeDeps();
+      vi.mocked(t.deps.wp.listInstances).mockReturnValue([site] as never);
+      t.getNangoCredentials.mockResolvedValue({ username: "admin", password: "stale" });
+      stubFetchStatus(401);
+      const r = await ensureWordPressAppPasswordReconciled(t.deps, { ...wpInput, providerConfigKey });
+      expect(t.docker).toHaveBeenCalledTimes(mints);
+      if (mints) continue;
+      expect(r).toEqual({ working: false, rotated: false, note: "connection-shared (kept existing)" });
+      expect(t.devSaveInstance).not.toHaveBeenCalled();
+      stubFetchStatus(200);
+      expect(await ensureWordPressAppPasswordReconciled(t.deps, { ...wpInput, providerConfigKey })).toEqual({ working: true, rotated: false });
+    }
+  });
+
   it("a FAILED mint (wp-cli Error) never overwrites — no re-save", async () => {
     const t = makeDeps();
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: "stale-pw" });

@@ -5,9 +5,9 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that is not stored any more, or when the site has no connection yet and another listed site has the one it would get. The development setup names no id for it.
+- Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that the list does not have, when another listed site has its connection under the same provider, or when the site has no connection and its id is blank. The development setup names no id for it, and makes no new application password for a site whose connection another listed site has.
 
-- Fixed: a save that names a site by its id is refused when the list does not have this site, when its address or login changes or it is removed during the save, or when it has no connection yet and another listed site has the one it would get. The development setup checks the connection that the answer of the save names. The save keeps the sites and settings beside it as they are stored at that moment. The development setup names no id when it adds its site.
+- Fixed: a save that names a site by its id is refused when the list does not have this site, when its address or login changes or it is removed during the save, when another listed site has its connection under the same provider, or when it has no connection and its id is blank. The development setup checks the connection that the answer of the save names. The save keeps the sites and settings beside it as they are stored at that moment. The development setup names no id when it adds its site.
 
 - Fixed: connecting a site through Nango keeps the sites and settings beside it as they are stored at that moment, and is refused when, during the save, the id, address or login of the site of this connection changes, the site is removed, or another site gets the connection. This needs a Cinatra version whose settings service has `update`.
 
