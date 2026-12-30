@@ -1036,7 +1036,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     }
   });
 
-  it.each(ORDERS)("a site beside it that stands %s it stays, whatever it has in common", async (order) => {
+  it.each(ORDERS)("a site that stands %s it stays: one at the same address, one with this connection id under another provider, one that is not complete", async (order) => {
     const beside = [
       site("two", { siteUrl: ONE.siteUrl }),
       shared({ providerConfigKey: "another-provider" }),
@@ -1050,7 +1050,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     }
   });
 
-  it.each(ORDERS)("a new site stands in front and takes the place of every site at its address, the other one %s", async (order) => {
+  it.each(ORDERS)("a new site stands in front and takes the place of every entry at its address, the site beside them %s the listed one", async (order) => {
     const h = setup(...inOrder(order, site("two"), site("three", { siteUrl: ONE.siteUrl })), { id: "half", siteUrl: ONE.siteUrl });
     const saved = await h.save();
     expect(saved).toMatchObject(NAMED);
@@ -1077,7 +1077,9 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.row().instances).toEqual([saved, other]);
     // A stored site without a provider has the one of this connector.
     h.setRow({ instances: [other, site("two", { connectionId: ONE.connectionId, providerConfigKey: undefined })] });
-    expect((await h.save()).id).toBe("two");
+    const found = await h.save();
+    expect(found).toMatchObject({ ...NAMED, id: "two" });
+    expect(h.row()).toEqual({ instances: [other, found] });
   });
 
   it("keeps the other fields of the site, and what changed beside it during the save", async () => {
@@ -1090,7 +1092,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.row()).toEqual({ loggingEnabled: false, instances: [site("three"), UNFINISHED, next] });
   });
 
-  it("is refused when anything of the site changed during the save, and writes nothing; the next save stores it", async () => {
+  it("is refused when a field of the site changed during the save, also one that this version does not know, and writes nothing; the next save stores it", async () => {
     for (const more of [{ siteUrl: "https://moved.example" }, { applicationPassword: "app-pass-2" }, { blogConnectorId: "a-blog" }, { another: 1 }]) {
       const h = setup(site("two"), site("one"));
       const instances = [site("two"), site("one", more)];
@@ -1103,17 +1105,33 @@ describe("saving the site of a connection in the list as it is stored at that mo
     }
   });
 
-  it("two saves of one new connection at the same time store one site, and the later one is refused", async () => {
-    const h = setup(site("two"));
-    const settled = await Promise.allSettled([h.save(), h.save()]);
-    const refusals = settled.flatMap((one) => (one.status === "rejected" ? [(one.reason as Error).message] : []));
-    const saves = settled.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
-    expect(refusals).toEqual([CHANGED]);
-    expect(saves).toEqual([expect.objectContaining(NAMED)]);
-    expect(h.row()).toEqual({ loggingEnabled: true, instances: [saves[0], site("two")] });
-    const again = await h.save();
-    expect(again).toMatchObject({ ...NAMED, id: saves[0].id });
-    expect(h.row()).toEqual({ loggingEnabled: true, instances: [again, site("two")] });
+  it("of two saves of one new connection at the same time, the one that comes to be stored second is refused", async () => {
+    for (const [first, second] of [[0, 1], [1, 0]]) {
+      const h = setup(site("two"));
+      const credentials = await h.nango.getNangoCredentials();
+      let goOn = () => {};
+      const firstIsStored = new Promise<void>((resolve) => {
+        goOn = resolve;
+      });
+      let asked = 0;
+      h.nango.getNangoCredentials.mockImplementation(async () => {
+        if (asked++ === second) await firstIsStored;
+        return credentials;
+      });
+      const saves = [h.save(), h.save()];
+      const saved = await saves[first];
+      const stored = h.row();
+      expect(asked).toBe(2);
+      expect(saved).toMatchObject(NAMED);
+      expect(stored).toEqual({ loggingEnabled: true, instances: [saved, site("two")] });
+      goOn();
+      await expect(saves[second]).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ loggingEnabled: true, instances: [saved, site("two")] });
+      const again = await h.save();
+      expect(again).toMatchObject({ ...NAMED, id: saved.id });
+      expect(h.row()).toEqual({ loggingEnabled: true, instances: [again, site("two")] });
+    }
   });
 
   it.each(ORDERS)("two sites that share the connection: the first in the list is saved, the other one %s", async (order) => {
@@ -1123,7 +1141,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.row().instances).toEqual(order === "before" ? [saved, site("one")] : [saved, shared()]);
   });
 
-  it.each(ORDERS)("one id is one listed site after the save, the other entry with it %s", async (order) => {
+  it.each(ORDERS)("the saved id is one listed site after the save, the other site with it %s; the save is refused when that one gets the connection during it", async (order) => {
     const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-two", updatedAt: undefined });
     const half = { ...UNFINISHED, id: "one" };
     const h = setup(half, ...inOrder(order, other, site("one")));
@@ -1137,7 +1155,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.row()).toEqual({ instances });
   });
 
-  it("writes the listed sites beside it in the form in which the list is read, and no other entry", async () => {
+  it("writes the listed sites beside it in the form in which the list is read, and leaves an entry that is not listed as it is", async () => {
     const odd = { name: " Site two ", siteUrl: "two.example/", connectionId: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: { field: 1 } };
     for (const first of [[site("one")], []]) {
       const h = setup(...first, site("two", odd), { ...UNFINISHED, name: " half ", updatedAt: 5 });
@@ -1174,7 +1192,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
   });
 
-  it("an entry that is not complete lends nothing to the site", async () => {
+  it("an entry that is not complete lends a new site no id, blog connector or binding, and stays", async () => {
     const half = { ...UNFINISHED, connectionId: ONE.connectionId, blogConnectorId: "a-blog", orgId: "org-2", runBy: "user-2" };
     const h = setup(half);
     const saved = await h.save();
@@ -1183,7 +1201,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(h.row().instances).toEqual([saved, half]);
   });
 
-  it("a refusal before the site is stored writes nothing", async () => {
+  it("a save without credentials in Nango, or on a host without `update`, is refused and writes nothing", async () => {
     const h = setup(site("one"));
     const stored = h.row();
     h.nango.getNangoCredentials.mockResolvedValueOnce(null as never);
