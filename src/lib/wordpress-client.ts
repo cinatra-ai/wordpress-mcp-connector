@@ -386,6 +386,9 @@ export type WordPressClient = {
   installCatalogPluginRemote(instanceId: string): Promise<InstallCatalogPluginOutcome>;
 };
 
+/** A site after a save that has named its connection. */
+type SavedInstance = WordPressInstanceSettings & { connectionId: string };
+
 /**
  * Build the connector-owned WordPress client. Construction does NO host-service
  * resolution and NO I/O (probe-safe — the loader's hot-update probe may build
@@ -394,6 +397,7 @@ export type WordPressClient = {
  * descriptive error, never a silent fallback).
  */
 export function createWordPressClient(ctx: ExtensionHostContext): WordPressClient {
+  const REMOVED_MEANWHILE = "The WordPress site was not saved, because it was removed in the meantime.";
   const CHANGED_MEANWHILE = "The WordPress site was not saved, because it was changed in the meantime. Try again.";
   function hostService<T>(capability: string): T {
     // Prefer a provider registered by ANOTHER package (the host / the nango
@@ -619,9 +623,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     } satisfies WordPressInstanceSettings;
   }
 
+  /** Only a complete site is listed. Its id has no blanks at its ends. */
   function isComplete(instance: WordPressInstanceSettings) {
     return Boolean(
-      instance.id && instance.name && instance.siteUrl && instance.username && instance.applicationPassword,
+      instance.id && instance.id === instance.id.trim() && instance.name && instance.siteUrl && instance.username && instance.applicationPassword,
     );
   }
 
@@ -680,19 +685,46 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     );
   }
 
-  /** The connection of a site that has none yet: its own id. It is refused when another listed site has it already. */
-  function firstConnection(site: { id: string; providerConfigKey?: string }, entries: WordPressInstanceSettings[]) {
+  /**
+   * The connection that a save stores for a site: the one it has, or its own id. The save is refused when another
+   * listed site has it under the same provider.
+   */
+  function connectionOfSave(
+    site: { id: string; providerConfigKey?: string; connectionId?: string },
+    entries: WordPressInstanceSettings[],
+  ) {
+    const connectionId = site.connectionId ?? site.id;
     const providerOf = (entry: { providerConfigKey?: string }) =>
       entry.providerConfigKey ?? nango().providerConfigKeys.wordpress;
     const taken = entries.some(
       (entry) =>
         isComplete(entry) &&
         entry.id !== site.id &&
-        entry.connectionId === site.id &&
+        entry.connectionId === connectionId &&
         providerOf(entry) === providerOf(site),
     );
     if (taken) throw new Error("The WordPress site was not saved, because another site in the list has its connection.");
-    return site.id;
+    return connectionId;
+  }
+
+  /**
+   * The list with the saved site. A stored site stays at its place, and its id is one listed site. A new one stands in
+   * front; `addressIsOneSite` says that it takes the place of every entry at its address.
+   */
+  function withSite(
+    next: WordPressInstanceSettings,
+    place: number,
+    instances: WordPressInstanceSettings[],
+    entries: WordPressInstanceSettings[],
+    addressIsOneSite: boolean,
+  ): WordPressInstanceSettings[] {
+    const others = instances.map((instance, index) => writeEntry(instance, entries[index]));
+    if (place < 0) {
+      return [next, ...others.filter((_, index) => !addressIsOneSite || entries[index].siteUrl !== next.siteUrl)];
+    }
+    return others
+      .with(place, next)
+      .filter((_, index) => index === place || !isComplete(entries[index]) || entries[index].id !== next.id);
   }
 
   function getWordPressAPISettings() {
@@ -890,7 +922,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     };
     const found = givenId ? storedSites(changeInstances).filter(isNamed) : [];
     if (givenId && !found.length) {
-      throw new Error("The WordPress site was not saved, because it was removed in the meantime.");
+      throw new Error(REMOVED_MEANWHILE);
     }
     const before = decidedOn(found);
     const known = found.length ? readEntry(found[0]) : undefined;
@@ -914,7 +946,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // otherwise preserve the existing pair unchanged. A new row with an
     // incomplete supplied binding simply has no binding.
     const suppliedBinding = completeBinding(input);
-    let nextInstance: WordPressInstanceSettings | undefined;
+    let nextInstance: SavedInstance | undefined;
     changeInstances((instances) => {
       const entries = instances.map((instance) => readEntry(instance, timestamp));
       // The listed sites with this id are still the ones that were stored when the save began.
@@ -930,7 +962,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         username: input.username.trim(),
         applicationPassword,
         providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-        connectionId: existing?.connectionId ?? firstConnection(existing ?? { id: instanceId }, entries),
+        connectionId: connectionOfSave(existing ?? { id: instanceId }, entries),
         lastValidatedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
@@ -946,12 +978,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         orgId: suppliedBinding?.orgId ?? existing?.orgId,
         runBy: suppliedBinding?.runBy ?? existing?.runBy,
       };
-      const others = instances.map((instance, index) => writeEntry(instance, entries[index]));
-      if (!existing) return [nextInstance, ...others];
-      // The saved id is one listed site.
-      return others
-        .with(place, nextInstance)
-        .filter((_, index) => index === place || !isComplete(entries[index]) || entries[index].id !== givenId);
+      return withSite(nextInstance, place, instances, entries, false);
     });
     if (!nextInstance) throw new Error("The WordPress site was not saved.");
 
@@ -1026,37 +1053,42 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       throw new Error("Enter a WordPress username to continue.");
     }
 
-    const current = getWordPressAPISettings();
-    const existing = input.id
-      ? current.instances.find((instance) => instance.id === input.id)
-      : current.instances.find((instance) => instance.siteUrl === siteUrl);
-
     const timestamp = new Date().toISOString();
-    const instanceId = input.id?.trim() || existing?.id || randomUUID();
-    const nextInstance: WordPressInstanceSettings = {
-      id: instanceId,
-      name: input.name?.trim() || existing?.name || siteUrl,
-      siteUrl,
-      username,
-      applicationPassword,
-      providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: existing?.connectionId ?? instanceId,
-      // lastValidatedAt intentionally omitted — this row was NOT network-validated.
-      createdAt: existing?.createdAt ?? timestamp,
-      updatedAt: timestamp,
-      blogConnectorId: existing?.blogConnectorId,
-      // Preserve any existing multi-tenant install→org binding (cinatra#274).
-      // This recovery persist has no session, so it never sets a new binding.
-      orgId: existing?.orgId,
-      runBy: existing?.runBy,
-    };
-
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances: existing
-        ? current.instances.map((instance) => (instance.id === nextInstance.id ? nextInstance : instance))
-        : [nextInstance, ...current.instances.filter((instance) => instance.siteUrl !== nextInstance.siteUrl)],
+    // An id that is given has to be the one of a listed site. Only a save without an id adds a site.
+    const givenId = input.id || undefined;
+    const newId = randomUUID();
+    let nextInstance: SavedInstance | undefined;
+    instancesChanger()((instances) => {
+      const entries = instances.map((instance) => readEntry(instance, timestamp));
+      const place = entries.findIndex(
+        (site) => isComplete(site) && (givenId ? site.id === givenId : site.siteUrl === siteUrl),
+      );
+      const existing: WordPressInstanceSettings | undefined = entries[place];
+      if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+      const id = existing?.id ?? newId;
+      nextInstance = {
+        // The other stored fields stay as they are.
+        ...instances[place],
+        id,
+        name: input.name?.trim() || existing?.name || siteUrl,
+        siteUrl,
+        username,
+        applicationPassword,
+        providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+        connectionId: connectionOfSave(existing ?? { id }, entries),
+        // This row was NOT network-validated.
+        lastValidatedAt: undefined,
+        createdAt: existing?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+        blogConnectorId: existing?.blogConnectorId,
+        // Preserve any existing multi-tenant install→org binding (cinatra#274).
+        // This recovery persist has no session, so it never sets a new binding.
+        orgId: existing?.orgId,
+        runBy: existing?.runBy,
+      };
+      return withSite(nextInstance, place, instances, entries, true);
     });
+    if (!nextInstance) throw new Error("The WordPress site was not saved.");
 
     // Best-effort: let content writes resolve auth through Nango. Never throws.
     await syncWordPressInstanceToNango(nextInstance).catch((err) => {
@@ -1160,14 +1192,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         orgId: binding?.orgId,
         runBy: binding?.runBy,
       };
-      // One id is one listed site, and a new site takes the place of every entry at its address.
-      const others = instances.map((instance, index) => writeEntry(instance, entries[index]));
-      const stays = (index: number) =>
-        existing
-          ? !isComplete(entries[index]) || entries[index].id !== existing.id
-          : entries[index].siteUrl !== validated.siteUrl;
-      if (!existing) return [nextInstance, ...others.filter((_, index) => stays(index))];
-      return others.with(place, nextInstance).filter((_, index) => index === place || stays(index));
+      return withSite(nextInstance, place, instances, entries, true);
     });
     if (!nextInstance) throw new Error("The WordPress site was not saved.");
 
@@ -1609,7 +1634,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     }
   }
 
-  async function syncWordPressInstanceToNango(instance: WordPressInstanceSettings) {
+  /** Stores the login of a saved site at the connection that its save has named. */
+  async function syncWordPressInstanceToNango(instance: SavedInstance) {
     if (!nango().isNangoConfigured()) {
       return;
     }
@@ -1623,7 +1649,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     await nango().importNangoConnection({
       connectorKey: "wordpress",
       providerConfigKey: instance.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-      connectionId: instance.connectionId ?? instance.id,
+      connectionId: instance.connectionId,
       credentials: {
         type: "BASIC",
         username: instance.username,
@@ -1650,7 +1676,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     await connectionGate()
       .resolveOrSeedInstanceIdentity({
         connectorKey: "wordpress",
-        connectionId: instance.connectionId ?? instance.id,
+        connectionId: instance.connectionId,
         binding: { orgId: instance.orgId, runBy: instance.runBy },
       })
       .catch((err) => {

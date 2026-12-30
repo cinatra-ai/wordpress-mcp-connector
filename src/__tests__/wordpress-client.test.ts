@@ -1330,7 +1330,6 @@ describe("saving a site by its id in the list as it is stored at that moment", (
   it.each(SAVES)("a save %s changes the site it names and keeps the others, in every order", async (_way, password) => {
     const beside = [
       site("two", { siteUrl: NEWER.siteUrl }),
-      site("two", { connectionId: "connection-one" }),
       { ...UNFINISHED, id: "one" },
       null,
     ];
@@ -1435,7 +1434,7 @@ describe("saving a site by its id in the list as it is stored at that moment", (
 
   it("the saved id is one listed site after the save, in every order; the save is refused when these sites change during it", async () => {
     const half = { ...UNFINISHED, id: "one" };
-    const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-two", applicationPassword: "app-pass-2", updatedAt: undefined });
+    const other = site("one", { siteUrl: "https://two.example", connectionId: "connection-other", applicationPassword: "app-pass-2", updatedAt: undefined });
     for (const both of [[other, site("one")], [site("one"), other]]) {
       const h = setup(half, ...both, site("two"));
       const saved = await h.save("one");
@@ -1473,27 +1472,99 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     }
   });
 
-  it.each(SAVES)("a save %s of a site without a connection is refused when another listed site has the connection with its id, in every order", async (_way, password) => {
+  const TAKEN = "The WordPress site was not saved, because another site in the list has its connection.";
+  /** A site with the connection that it has, or gets from its id. */
+  const CONNECTIONS = [
+    [site("one"), "connection-one"],
+    [site("one", { connectionId: undefined }), "one"],
+  ] as const;
+
+  it.each(SAVES)("a save %s is refused when another listed site has the connection that the site has or would get, in every order", async (_way, password) => {
     for (const [provider, itsProvider] of [[{}, {}], [NO_PROVIDER, {}], [{}, NO_PROVIDER], [NO_PROVIDER, NO_PROVIDER], [ANOTHER_PROVIDER, ANOTHER_PROVIDER]]) {
-      const named = site("one", { connectionId: undefined, ...itsProvider });
-      const other = site("two", { connectionId: "one", ...provider });
-      for (const instances of [[named, other], [other, named]]) {
-        const h = setup(...instances);
-        await expect(h.save("one", password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-        expect(h.row()).toEqual({ loggingEnabled: true, instances });
-        expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+      for (const [one, connectionId] of CONNECTIONS) {
+        const named = { ...one, ...itsProvider };
+        const other = site("two", { connectionId, ...provider });
+        for (const instances of [[named, other], [other, named]]) {
+          const h = setup(...instances);
+          await expect(h.save(named.id, password)).rejects.toThrow(TAKEN);
+          expect(h.row()).toEqual({ loggingEnabled: true, instances });
+          expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+        }
       }
     }
   });
 
-  it.each(SAVES)("a save %s of a site without a connection is refused when another site gets the connection with its id before it is stored", async (_way, password) => {
-    const named = site("one", { connectionId: undefined });
-    const h = setup(site("two"), named);
-    const instances = [site("two", { connectionId: "one" }), named];
-    h.whileTheSiteIsAsked(() => h.setRow({ instances }));
-    await expect(h.save("one", password)).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
-    expect(h.row()).toEqual({ instances });
+  it.each(SAVES)("a save %s is refused when another site gets the connection that the site has or would get before it is stored", async (_way, password) => {
+    for (const [named, connectionId] of CONNECTIONS) {
+      const h = setup(site("two"), named);
+      const instances = [site("two", { connectionId }), named];
+      h.whileTheSiteIsAsked(() => h.setRow({ instances }));
+      await expect(h.save(named.id, password)).rejects.toThrow(TAKEN);
+      expect(h.row()).toEqual({ instances });
+      expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([" one", "one ", "  "])("a stored site with the id %j is not complete: no read lists it, nothing finds it, and a save leaves it", async (id) => {
+    const padded = site("one", { id });
+    const h = setup(padded, site("two"));
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    const instances = [padded, site("two")];
+    expect(h.client.getWordPressAPISettings().instances).toEqual([site("two")]);
+    expect(await h.client.listWordPressInstances()).toEqual([site("two")]);
+    expect(h.client.readWordPressInstanceById(id)).toBeNull();
+    expect(() => h.client.setWordPressInstanceBlogConnector(id, "a-blog")).toThrow("not found");
+    for (const password of [PASSWORD, undefined]) await expect(h.save(id, password)).rejects.toThrow(REMOVED);
+    const local = { siteUrl: "http://localhost:8080", username: "admin", applicationPassword: PASSWORD };
+    await expect(h.client.persistLocalDevWordPressInstanceUnvalidated({ ...local, id })).rejects.toThrow(REMOVED);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A site that is added gets an id of its own, also at the connection of this one.
+    const added = await h.client.saveWordPressInstanceFromNangoConnection({ siteUrl: NEWER.siteUrl, providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" });
+    expect(added.id).not.toContain(id.trim() || " ");
+    expect(h.row().instances).toEqual([added, ...instances]);
+    await h.client.deleteWordPressInstance(id);
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
+    expect(h.client.getWordPressAPISettings().instances).toEqual([added, site("two")]);
+  });
+
+  it("a save without a password never takes the one of a site whose id differs in the blanks at its ends", async () => {
+    const padded = site("one", { id: " one ", siteUrl: "https://padded.example", applicationPassword: "app-pass-9" });
+    const named = site("one", { applicationPassword: "app-pass-2" });
+    for (const instances of [[padded, named], [named, padded]]) {
+      fetchMock.mockClear();
+      const h = setup(...instances);
+      const saved = await h.save("one");
+      expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "connection-one", applicationPassword: "app-pass-2" });
+      expect(h.row().instances).toEqual(instances.map((instance) => (instance === named ? saved : padded)));
+      const asked = JSON.stringify(fetchMock.mock.calls);
+      expect(asked).toContain(Buffer.from(`${NEWER.username}:app-pass-2`).toString("base64"));
+      expect(asked).not.toContain(Buffer.from(`${NEWER.username}:app-pass-9`).toString("base64"));
+      expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ connectionId: "connection-one", credentials: { type: "BASIC", username: NEWER.username, password: "app-pass-2" } }),
+      );
+    }
+    fetchMock.mockClear();
+    const h = setup(padded);
+    await expect(h.save("one")).rejects.toThrow(REMOVED);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [padded] });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([" one", "one ", "  "])("the id %j that is given names no other listed site", async (id) => {
+    const instances = [site("one", { siteUrl: "http://localhost:8080" })];
+    const h = setup(...instances);
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    expect(h.client.readWordPressInstanceById(id)).toBeNull();
+    for (const password of [PASSWORD, undefined]) await expect(h.save(id, password)).rejects.toThrow(REMOVED);
+    const local = { siteUrl: "http://localhost:8080", username: "admin", applicationPassword: PASSWORD };
+    await expect(h.client.persistLocalDevWordPressInstanceUnvalidated({ ...local, id })).rejects.toThrow(REMOVED);
+    expect(() => h.client.setWordPressInstanceBlogConnector(id, "a-blog")).toThrow("not found");
+    await h.client.deleteWordPressInstance(id);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
   });
 
   it("only a listed site with this connection and provider keeps it from another one", async () => {
@@ -1505,10 +1576,12 @@ describe("saving a site by its id in the list as it is stored at that moment", (
       [{}, site("one", { siteUrl: "https://two.example", connectionId: "one" })],
     ] as const;
     for (const [itsProvider, other] of rows) {
-      const h = setup(site("one", { connectionId: undefined, ...itsProvider }), other);
-      const saved = await h.save("one");
-      expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "one" });
-      expect(h.row().instances).toEqual("id" in other && other.id === "one" ? [saved] : [saved, other]);
+      for (const connectionId of [undefined, "one"]) {
+        const h = setup(site("one", { connectionId, ...itsProvider }), other);
+        const saved = await h.save("one");
+        expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "one" });
+        expect(h.row().instances).toEqual("id" in other && other.id === "one" ? [saved] : [saved, other]);
+      }
     }
   });
 
@@ -1564,7 +1637,8 @@ describe("saving a site by its id in the list as it is stored at that moment", (
       h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: false, instances }));
       const saved = await h.save(id, PASSWORD);
       expect(saved).toMatchObject({ ...NEWER, name: "Example site", applicationPassword: PASSWORD, id: expect.any(String), connectionId: saved.id });
-      // The new id is no stored one, and another one each time.
+      // The new id has no blanks and is no stored one, and another one each time.
+      expect(saved.id).toMatch(/^\S+$/);
       expect(added).not.toContain(saved.id);
       added.add(saved.id);
       expect(h.row()).toEqual({ loggingEnabled: false, instances: [saved, ...instances] });
@@ -1611,5 +1685,153 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     expect(h.nango.getNangoCredentials).toHaveBeenLastCalledWith("cinatra-wordpress", added.id, { forceRefresh: true });
     expect(saveInstance).toHaveBeenCalledTimes(tries);
     expect(unvalidated).not.toHaveBeenCalled();
+  });
+});
+
+describe("the local-development save in the list as it is stored at that moment", () => {
+  const LOCAL = { siteUrl: "http://localhost:8080", username: "admin", applicationPassword: "app-pass-3" };
+  const stored = (id: string, more: Record<string, unknown> = {}) => ({
+    ...INSTANCE,
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    providerConfigKey: "cinatra-wordpress",
+    connectionId: `connection-${id}`,
+    ...more,
+  });
+  const HALF = { id: "half", siteUrl: "https://half.example", another: 1 };
+  const REST = { loggingEnabled: false, another: { field: 1 } };
+
+  /** The plain read answers a list without sites; what is stored is only seen by a change. */
+  function setup(instances: unknown) {
+    const config = buildConfigStore(structuredClone({ wordpress: { ...REST, instances } }));
+    const nango = buildNango();
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": { ...config.impl, read: () => ({ instances: [] }) as unknown },
+      "nango-system": nango,
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    const client = createWordPressClient(ctx);
+    return {
+      client,
+      nango,
+      row: () => config.store.wordpress,
+      save: (more: { id?: string; name?: string } = {}) => client.persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, ...more }),
+    };
+  }
+
+  it.each([undefined, ""])("a save with the id %j adds a site in front and takes the place of every entry at its address", async (id) => {
+    const atTheAddress = { ...HALF, siteUrl: LOCAL.siteUrl };
+    const h = setup([atTheAddress, stored("two"), null, atTheAddress, HALF, atTheAddress]);
+    const saved = await h.save({ id });
+    const { id: added, updatedAt } = saved;
+    expect(added).toMatch(/^\S+$/);
+    expect(["two", HALF.id]).not.toContain(added);
+    const next = { ...LOCAL, name: LOCAL.siteUrl, id: added, connectionId: added, providerConfigKey: "cinatra-wordpress", createdAt: updatedAt, updatedAt };
+    expect(saved).toEqual(next);
+    expect(h.row()).toEqual({ ...REST, instances: [next, stored("two"), null, HALF] });
+  });
+
+  it("changes the first site at the address at its place and keeps its other fields and the others, in every order", async () => {
+    const more = { siteUrl: `${LOCAL.siteUrl}/`, blogConnectorId: "a-blog", orgId: "org-1", runBy: "user-1", another: 1, lastValidatedAt: "2026-01-02T00:00:00.000Z", providerConfigKey: "another-provider" };
+    const one = stored("one", more);
+    const three = stored("three", LOCAL);
+    for (const [first, second] of [[one, three], [three, one]]) {
+      const unlisted = { ...HALF, siteUrl: LOCAL.siteUrl };
+      const h = setup([unlisted, stored("two"), first, HALF, second]);
+      const saved = await h.save();
+      expect(saved).toEqual({ ...first, ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt });
+      expect(saved.updatedAt).not.toBe(first.updatedAt);
+      expect(h.row()).toEqual({ ...REST, instances: [unlisted, stored("two"), saved, HALF, { ...second, siteUrl: LOCAL.siteUrl }] });
+      expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          providerConfigKey: first.providerConfigKey,
+          connectionId: first.connectionId,
+          credentials: { type: "BASIC", username: LOCAL.username, password: LOCAL.applicationPassword },
+        }),
+      );
+    }
+  });
+
+  it("is refused when another listed site has the connection that the site has or would get, in every order", async () => {
+    for (const [named, own, connectionId] of [["one", "connection-one", "connection-one"], ["one", undefined, "one"]] as const) {
+      const site = stored(named, { siteUrl: LOCAL.siteUrl, connectionId: own });
+      const others = [stored("two", { connectionId }), stored("two", { connectionId, providerConfigKey: undefined })];
+      // Two sites at the address: either one is refused.
+      if (own) others.push(stored("two", { connectionId, siteUrl: LOCAL.siteUrl }));
+      for (const other of others) {
+        for (const instances of [[site, other], [other, site]]) {
+          for (const id of [named, undefined]) {
+            const h = setup(instances);
+            await expect(h.save({ id })).rejects.toThrow("The WordPress site was not saved, because another site in the list has its connection.");
+            expect(h.row()).toEqual({ ...REST, instances });
+            expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+          }
+        }
+      }
+    }
+  });
+
+  it("a stored site at the address whose id has blanks at its ends is not changed: a new site takes its place", async () => {
+    const h = setup([stored(" one ", { siteUrl: LOCAL.siteUrl }), stored("two")]);
+    const saved = await h.save();
+    expect(saved.id).toMatch(/^\S+$/);
+    expect(saved).toMatchObject({ ...LOCAL, name: LOCAL.siteUrl, connectionId: saved.id });
+    expect(saved.id).not.toBe("one");
+    expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two")] });
+  });
+
+  it("changes the first site with the id it names, which stays the only listed one with this id, in every order", async () => {
+    const one = stored("one", { another: "one" });
+    const same = stored("one", { siteUrl: "https://other.example", connectionId: "connection-same", updatedAt: undefined, another: "same" });
+    for (const [first, second] of [[one, same], [same, one]]) {
+      const h = setup([{ ...HALF, id: "one" }, first, second, stored("two")]);
+      const saved = await h.save({ id: "one", name: " Local " });
+      const next = { ...first, ...LOCAL, name: "Local", lastValidatedAt: undefined, updatedAt: saved.updatedAt };
+      expect(saved).toEqual(next);
+      expect(h.row()).toEqual({ ...REST, instances: [{ ...HALF, id: "one" }, next, stored("two")] });
+    }
+  });
+
+  it("is refused when the list does not have the id it names, and writes nothing", async () => {
+    for (const instances of [[stored("two"), null], [{ ...HALF, id: "one" }], { one: stored("one") }, undefined]) {
+      const h = setup(instances);
+      const row = h.row();
+      await expect(h.save({ id: "one" })).rejects.toThrow("The WordPress site was not saved, because it was removed in the meantime.");
+      expect(h.row()).toBe(row);
+      expect(row).toEqual({ ...REST, instances });
+      expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    }
+  });
+
+  it("writes the listed sites in the form in which the list is read", async () => {
+    const blanks = { username: ` ${INSTANCE.username} `, applicationPassword: ` ${INSTANCE.applicationPassword} `, providerConfigKey: " cinatra-wordpress " };
+    const odd = { ...blanks, name: " Site two ", siteUrl: "two.example/", connectionId: 5, createdAt: 5, updatedAt: undefined, blogConnectorId: 5, orgId: 5, runBy: " user-2 ", another: 1 };
+    const h = setup([stored("42", { ...odd, id: 42, siteUrl: LOCAL.siteUrl }), stored("two", odd)]);
+    const saved = await h.save();
+    const { updatedAt } = saved;
+    const read = { connectionId: undefined, createdAt: updatedAt, updatedAt, blogConnectorId: undefined, orgId: undefined, runBy: "user-2", another: 1 };
+    expect(saved).toEqual({ ...stored("42", { ...LOCAL, ...read }), name: "Site two", connectionId: "42", lastValidatedAt: undefined });
+    expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two", read)] });
+  });
+
+  it("the development setup adds its site without a check when no try succeeds", async () => {
+    const h = setup([stored("two")]);
+    fetchMock.mockImplementation(async () => jsonResponse({}, { status: 401 }));
+    const checkedSave = vi.fn(h.client.saveWordPressInstance);
+    const outcome = await firstWireWordPressInstance(
+      {
+        wp: { devSaveInstance: checkedSave, devPersistLocalInstanceUnvalidated: h.client.persistLocalDevWordPressInstanceUnvalidated, devInvalidateProbeCache: vi.fn() },
+        nango: h.nango,
+        helpers: { dockerExecCapture: () => ({ code: 0, out: `${LOCAL.applicationPassword}\n` }) },
+        log: vi.fn(),
+      } as unknown as WordPressDevSetupDeps,
+      { maxAttempts: 2, sleep: async () => {} },
+    );
+    const [added, ...others] = (h.row() as { instances: { id: string }[] }).instances;
+    expect(checkedSave).toHaveBeenCalledTimes(2);
+    expect(added).toMatchObject({ siteUrl: LOCAL.siteUrl, connectionId: added.id });
+    expect(others).toEqual([stored("two")]);
+    expect(outcome).toMatchObject({ ok: true, instanceId: added.id });
   });
 });

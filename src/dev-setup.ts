@@ -18,7 +18,6 @@
 // resolve at call time through the capability port on the hook context.
 
 import { Buffer } from "node:buffer";
-import { randomUUID } from "node:crypto";
 
 import type {
   ExtensionDevSetupContext,
@@ -448,7 +447,6 @@ export async function firstWireWordPressInstance(
     // the whole wire.
     try {
       const persisted: SavedSite | undefined = await deps.wp.devPersistLocalInstanceUnvalidated?.({
-        id: randomUUID(),
         siteUrl: LOCAL_WORDPRESS.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
