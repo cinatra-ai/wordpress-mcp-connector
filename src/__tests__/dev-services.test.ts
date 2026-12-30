@@ -101,19 +101,34 @@ describe("cinatra/dev/services/compose.yml", () => {
 
   it("uses the manifest's development overrides for the container prefix and ports", () => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    const source = readFileSync(join(root, "cinatra/dev/services/compose.yml"), "utf8");
-    const variables = source.matchAll(/\$\{(\w+):-/g);
-    const names = new Set(Array.from(variables, (m) => m[1]).filter((key) =>
-      /^(?:CINATRA_EXT_|.*_DEV_(?:CONTAINER_PREFIX|HTTP_PORT|MCP_PORT)$)/.test(key),
-    ));
+    const prefix = "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX";
+    const httpPort = "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT";
     const declared = Object.entries(manifest.cinatra.envOverrides).filter(([, target]) =>
       String(target).startsWith("settings:dev"),
     );
-    expect(names).toEqual(new Set(declared.map(([key]) => key)));
     expect(Object.fromEntries(declared)).toEqual({
-      "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX": "settings:devContainerPrefix",
-      "CINATRA_EXT_CINATRA_HAI_SWORDPRESS_HMCP_HCONNECTOR__DEV_HTTP_PORT": "settings:devHttpPort",
+      [prefix]: "settings:devContainerPrefix",
+      [httpPort]: "settings:devHttpPort",
     });
+
+    // Each override alone changes its own fields and leaves the others at their defaults.
+    const fields = (overrides: Record<string, string>) => {
+      const source = read("compose.yml").replace(/\$\{(\w+):?-[^}]*\}/g, (expression, key) => overrides[key] ?? expression);
+      const changed = parse(source, { merge: true }).services as Record<string, Service>;
+      return {
+        names: [changed.wordpress, changed["wordpress-db"]].map((s) => byDefault(s.container_name)),
+        ports: [changed.wordpress, changed["wordpress-db"]].map(mappings),
+        address: byDefault(changed.wordpress.environment?.WP_DEV_URL),
+      };
+    };
+    const byPrefix = { names: ["preview-1", "preview-db-1"] };
+    const unchanged = fields({});
+    const [[site], database] = unchanged.ports;
+    expect(site).toContain(" 8080 -> 80/tcp");
+    const byPort = { ports: [[site.replace(" 8080 ", " 9123 ")], database], address: "http://localhost:9123" };
+    expect(fields({ [prefix]: "preview" })).toEqual({ ...unchanged, ...byPrefix });
+    expect(fields({ [httpPort]: "9123" })).toEqual({ ...unchanged, ...byPort });
+    expect(fields({ [prefix]: "preview", [httpPort]: "9123" })).toEqual({ ...byPrefix, ...byPort });
   });
 
   it("is complete in itself: no include and no extends", () => {

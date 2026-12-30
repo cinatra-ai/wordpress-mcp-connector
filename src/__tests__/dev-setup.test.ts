@@ -146,6 +146,47 @@ describe("runDevSetup", () => {
     expect(calls).not.toContain(LOCAL_WORDPRESS.siteUrl);
   });
 
+  it.each([
+    ["80", "http://localhost"],
+    ["0080", "http://localhost"],
+    ["9180", "http://localhost:9180"],
+  ])("finds the same instance at the second boot with port %s", async (devHttpPort, siteUrl) => {
+    const { deps, docker, getNangoCredentials, devSaveInstance } = makeDeps();
+    docker.mockReturnValue({ code: 0, out: "test-password" });
+    getNangoCredentials.mockResolvedValue({ username: "admin", password: "test-password" });
+    stubFetchStatus(200);
+    // Keeps an address as the store of the sites does: without a default port.
+    const stored: Array<{ id: string; siteUrl: string; username: string }> = [];
+    devSaveInstance.mockImplementation(async (input: { id?: string; siteUrl: string; username: string }) => {
+      const row = { id: input.id ?? `wp-${stored.length + 1}`, siteUrl: new URL(input.siteUrl).origin, username: input.username };
+      stored.push(row);
+      return row;
+    });
+    vi.mocked(deps.wp.listInstances).mockImplementation(() => stored as never);
+    const providers: Record<string, unknown> = {
+      "@cinatra-ai/host:connector-config": { resolveEnvOverrides: () => ({ devHttpPort }) },
+      "@cinatra-ai/host:wordpress-mcp": deps.wp,
+      "@cinatra-ai/host:wordpress-widget-auth": deps.widgetAuth,
+      "nango-system": { ...deps.nango, isNangoConfigured: () => true },
+    };
+    const boot = () =>
+      runDevSetup({
+        ...deps,
+        browserBaseUrl: "http://localhost:3000",
+        mintDevConnectCredential: () => null,
+        capabilities: { resolveProviders: (id: string) => [{ packageName: "host", impl: providers[id] }] },
+      } as unknown as Parameters<typeof runDevSetup>[0]);
+    const minted = () => docker.mock.calls.filter(([, args]) => (args as string[]).includes("application-password")).length;
+
+    expect(await boot()).toMatchObject({ status: "created", siteUrl });
+    expect(minted()).toBe(1);
+    const second = await boot();
+    expect(second).toMatchObject({ status: "already-wired", siteUrl });
+    expect((second as { detail?: string }).detail).toContain("instance wp-1 ");
+    expect(stored).toEqual([{ id: "wp-1", siteUrl, username: "admin" }]);
+    expect(minted()).toBe(1);
+  });
+
   it.each(["empty", "throwing"])("uses defaults when the resolver is %s", async (mode) => {
     const { result, helpers, log } = await start(() => {
       if (mode === "throwing") throw new Error("private host error");

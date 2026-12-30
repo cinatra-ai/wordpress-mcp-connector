@@ -27,6 +27,7 @@ import type {
   HostWordPressWidgetAuthService,
   NangoSystemSurface,
 } from "@cinatra-ai/sdk-extensions";
+import { normalizeSiteUrl } from "./lib/site-url";
 
 export const LOCAL_WORDPRESS = {
   containerName: "cinatra-wordpress-1",
@@ -582,7 +583,8 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     }
     const site: DevSite = {
       containerName: devContainerPrefix ? `${devContainerPrefix}-1` : LOCAL_WORDPRESS.containerName,
-      siteUrl: devHttpPort ? `http://localhost:${devHttpPort}` : LOCAL_WORDPRESS.siteUrl,
+      // As the store keeps it: the stored site is found by this address at every boot.
+      siteUrl: devHttpPort ? normalizeSiteUrl(`http://localhost:${devHttpPort}`) : LOCAL_WORDPRESS.siteUrl,
     };
     return await autoSetupLocalWordPress(ctx, site);
   } catch {

@@ -45,6 +45,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 import { fetchWithTimeout } from "./fetch-with-timeout";
+import { normalizeSiteUrl } from "./site-url";
 
 const PACKAGE_NAME = "@cinatra-ai/wordpress-mcp-connector";
 
@@ -458,25 +459,6 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       kind: input.kind,
       body: content,
     });
-  }
-
-  function normalizeSiteUrl(value: string) {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return "";
-    }
-
-    const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-
-    try {
-      const url = new URL(withProtocol);
-      url.pathname = url.pathname.replace(/\/+$/, "");
-      url.hash = "";
-      url.search = "";
-      return url.toString().replace(/\/$/, "");
-    } catch {
-      return withProtocol.replace(/\/+$/, "");
-    }
   }
 
   function buildAuthHeader(
