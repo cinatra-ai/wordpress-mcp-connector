@@ -395,6 +395,7 @@ export type WordPressClient = {
  */
 export function createWordPressClient(ctx: ExtensionHostContext): WordPressClient {
   const REMOVED_MEANWHILE = "The WordPress site was not saved, because it was removed in the meantime.";
+  const CHANGED_MEANWHILE = "The WordPress site was not saved, because it was changed in the meantime. Try again.";
   function hostService<T>(capability: string): T {
     // Prefer a provider registered by ANOTHER package (the host / the nango
     // gateway). This connector registers ITSELF under the wordpress ids in
@@ -652,7 +653,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     let sites: WordPressInstanceSettings[] = [];
     try {
       changeInstances((instances) => {
-        sites = instances;
+        sites = instances.map((instance) => readEntry(instance));
         throw onlyLooked;
       });
     } catch (error) {
@@ -1035,18 +1036,18 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }) {
     const changeInstances = instancesChanger();
     const defaultProvider = nango().providerConfigKeys.wordpress;
-    // A connection is its provider and its id, both compared as they stand. Only a complete site is found, now and
-    // when the site is stored.
-    const placeOf = (instances: WordPressInstanceSettings[]) =>
-      instances.findIndex((instance) => {
-        const site = readEntry(instance);
-        return (
+    // A connection is its provider and its id, compared and stored in the form in which the list is read. Only a
+    // complete site is found, now and when the site is stored.
+    const providerConfigKey = input.providerConfigKey.trim();
+    const placeOf = (sites: WordPressInstanceSettings[]) =>
+      sites.findIndex(
+        (site) =>
           isComplete(site) &&
           site.connectionId === input.connectionId &&
-          (site.providerConfigKey ? instance.providerConfigKey : defaultProvider) === input.providerConfigKey
-        );
-      });
-    const isKnown = placeOf(storedSites(changeInstances)) >= 0;
+          (site.providerConfigKey ?? defaultProvider) === providerConfigKey,
+      );
+    const sites = storedSites(changeInstances);
+    const known: WordPressInstanceSettings | undefined = sites[placeOf(sites)];
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1065,7 +1066,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // part of the w3-residue this module exists to close. Only
     // `resolveWordPressBasicAuth` (the content-editor read/write flows, which
     // genuinely bypass that route) gates in this file.
-    const credentials = await resolveWordPressNangoCredentials(input.providerConfigKey, input.connectionId);
+    const credentials = await resolveWordPressNangoCredentials(providerConfigKey, input.connectionId);
 
     if (!credentials) {
       throw new Error("Unable to load the WordPress credentials from Nango.");
@@ -1081,9 +1082,13 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     let nextInstance: WordPressInstanceSettings | undefined;
     changeInstances((instances) => {
       const entries = instances.map((instance) => readEntry(instance, timestamp));
-      const place = placeOf(instances);
+      const place = placeOf(entries);
       const existing: WordPressInstanceSettings | undefined = entries[place];
-      if (isKnown && !existing) throw new Error(REMOVED_MEANWHILE);
+      if (known && !existing) throw new Error(REMOVED_MEANWHILE);
+      // Another site has the connection now. Only two first saves of one connection at one address are one site.
+      if (existing && existing.id !== known?.id && (known || existing.siteUrl !== validated.siteUrl)) {
+        throw new Error(CHANGED_MEANWHILE);
+      }
       const binding = completeBinding(existing) ?? completeBinding(input);
       nextInstance = {
         // The other stored fields stay as they are.
@@ -1093,7 +1098,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         siteUrl: validated.siteUrl,
         username: credentials.username,
         applicationPassword: credentials.password,
-        providerConfigKey: input.providerConfigKey,
+        providerConfigKey,
         connectionId: input.connectionId,
         lastValidatedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,

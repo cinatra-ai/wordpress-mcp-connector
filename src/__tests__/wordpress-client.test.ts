@@ -911,6 +911,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
   /** A site that is not complete: it is not listed, and it stays on the row as it is. */
   const UNFINISHED = { id: "unfinished", siteUrl: "https://unfinished.example" };
   const REMOVED = "The WordPress site was not saved, because it was removed in the meantime.";
+  const CHANGED = "The WordPress site was not saved, because it was changed in the meantime. Try again.";
   const ONE = { siteUrl: "https://newer.example", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" };
   const NAMED = { ...ONE, name: "Example site", applicationPassword: "app-pass-1" };
 
@@ -988,6 +989,22 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect(stored).toEqual({ loggingEnabled: true, instances: [site("two")] });
   });
 
+  it.each([
+    ["the site it had", [site("one")], "https://two.example"],
+    ["the site it had, at the same address", [site("one")], ONE.siteUrl],
+    ["no site", [], "https://two.example"],
+  ])("is refused when another site has the connection by then instead of %s, and writes nothing", async (_what, first, siteUrl) => {
+    const h = setup(...first);
+    const other = site("two", { siteUrl, connectionId: ONE.connectionId, applicationPassword: "app-pass-2" });
+    let stored: Row | undefined;
+    h.whileTheSiteIsAsked(() => {
+      stored = h.setRow({ loggingEnabled: true, instances: [site("three"), other] });
+    });
+    await expect(h.save()).rejects.toThrow(CHANGED);
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("three"), other] });
+  });
+
   it("two saves of one new connection store one site", async () => {
     const h = setup(site("two"));
     const [first, second] = await Promise.all([h.save(), h.save()]);
@@ -1004,6 +1021,20 @@ describe("saving the site of a connection in the list as it is stored at that mo
     // A stored site without a provider has the one of this connector.
     h.setRow({ instances: [other, site("two", { connectionId: ONE.connectionId, providerConfigKey: undefined })] });
     expect((await h.save()).id).toBe("two");
+  });
+
+  it("compares, reads and stores the provider in one form", async () => {
+    const blanks = " cinatra-wordpress ";
+    for (const [stored, given] of [[blanks, ONE.providerConfigKey], [ONE.providerConfigKey, blanks], [blanks, blanks]]) {
+      const h = setup(site("one", { providerConfigKey: stored }));
+      const saved = await h.save({ providerConfigKey: given });
+      expect(saved).toMatchObject({ id: "one", providerConfigKey: "cinatra-wordpress" });
+      expect(h.row().instances).toEqual([saved]);
+      expect(h.nango.getNangoCredentials).toHaveBeenCalledWith("cinatra-wordpress", ONE.connectionId);
+      h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+      await h.client.deleteWordPressInstance("one");
+      expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith("cinatra-wordpress", ONE.connectionId);
+    }
   });
 
   it("compares the id of a connection as it stands, blanks around it too", async () => {
