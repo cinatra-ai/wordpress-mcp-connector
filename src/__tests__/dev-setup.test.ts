@@ -7,7 +7,7 @@
 //   - BOTH halves (connector metadata + Nango) verified after a rotate
 //   - URL-keyed probe cache invalidated only on a verified rotate
 //   - resilient first wire (#260 Step 7): validation throw → unvalidated
-//     complete persist, same up-front id, widget config still pushable
+//     complete persist, widget config still pushable
 //
 // SECRET BOUNDARY: assertions only ever check statuses/booleans/equality —
 // never log a credential.
@@ -308,7 +308,6 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     // A validated first attempt does NOT re-invalidate the probe cache (no retry).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(1);
     expect(t.devInvalidateProbeCache).not.toHaveBeenCalled();
-    // devSaveInstance is called with the up-front generated id (a uuid).
     expect(t.devSaveInstance).toHaveBeenCalledWith(
       expect.objectContaining({
         siteUrl: "http://localhost:8080",
@@ -339,12 +338,12 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     // Exactly two validated-save attempts, and NO re-mint (docker exec once).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(2);
     expect(t.docker).toHaveBeenCalledTimes(1);
-    // Both attempts used the SAME minted password + SAME up-front id.
+    // Both attempts used the SAME minted password, and neither names an id: the site is not stored yet.
     const firstPw = t.devSaveInstance.mock.calls[0][0].applicationPassword;
     const secondPw = t.devSaveInstance.mock.calls[1][0].applicationPassword;
     expect(firstPw).toBe(FIRST_WIRE_PW);
     expect(secondPw).toBe(FIRST_WIRE_PW);
-    expect(t.devSaveInstance.mock.calls[1][0].id).toBe(t.devSaveInstance.mock.calls[0][0].id);
+    for (const [input] of t.devSaveInstance.mock.calls) expect(input).not.toHaveProperty("id");
     // The probe cache is evicted before the retry so no stale auth_error verdict.
     expect(t.devInvalidateProbeCache).toHaveBeenCalledWith("http://localhost:8080");
     // No fallback to the unvalidated persist.
@@ -382,11 +381,6 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
-    // The validated save and the fallback must use the SAME up-front id.
-    const savedId = t.devSaveInstance.mock.calls[0][0].id;
-    const fallbackId = t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id;
-    expect(savedId).toBeTruthy();
-    expect(fallbackId).toBe(savedId);
   });
 
   it("SECRET BOUNDARY: a save throw whose message embeds the app-password never leaks into the surfaced note", async () => {

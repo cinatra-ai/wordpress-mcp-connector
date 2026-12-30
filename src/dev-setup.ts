@@ -382,16 +382,15 @@ export async function firstWireWordPressInstance(
   }
 
   const providerConfigKey = deps.nango.providerConfigKeys.wordpress;
-  // Generate the instance id up-front so the validated save and the unvalidated
-  // fallback land the SAME id (no dangling/duplicated instance_id).
-  const instanceId = randomUUID();
 
   const maxAttempts = Math.max(1, retry.maxAttempts ?? 4);
   const backoffMsForAttempt = retry.backoffMsForAttempt ?? defaultBackoffMsForAttempt;
   const sleep = retry.sleep ?? realSleep;
 
-  let persistedId: string = instanceId;
-  let connectionId: string = instanceId;
+  // The site is not stored yet, so the validated save names no id: it adds the
+  // site, or stores nothing when it throws. The answer has the id.
+  let persistedId = "";
+  let connectionId = "";
   let validated = false;
   let writerUnavailable = false;
   for (let attempt = 1; attempt <= maxAttempts && !validated && !writerUnavailable; attempt++) {
@@ -404,7 +403,6 @@ export async function firstWireWordPressInstance(
     }
     try {
       const saved = await deps.wp.devSaveInstance?.({
-        id: instanceId,
         siteUrl: LOCAL_WORDPRESS.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
@@ -431,7 +429,7 @@ export async function firstWireWordPressInstance(
     // the whole wire.
     try {
       const persisted = await deps.wp.devPersistLocalInstanceUnvalidated?.({
-        id: instanceId,
+        id: randomUUID(),
         siteUrl: LOCAL_WORDPRESS.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
