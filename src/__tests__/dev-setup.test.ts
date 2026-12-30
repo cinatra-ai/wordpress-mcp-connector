@@ -259,11 +259,11 @@ describe("ensureWordPressAppPasswordReconciled", () => {
     ["a new password is made", { username: "admin", password: "stale-pw" }, "stale-pw", FRESH_APP_PW],
   ])("the check after the save, when %s", (_when, before, localPw, sent) => {
     it.each([
-      [{ connectionId: "newer" }, { providerConfigKey: "another-provider" }, "another-provider/newer"],
-      [{ connectionId: "newer" }, {}, "cinatra-wordpress/newer"],
-      [{}, { providerConfigKey: "another-provider" }, "another-provider/wp-1"],
-      [{}, null, "cinatra-wordpress/wp-1"],
-    ])("asks the connection of the answer %j with the provider of the stored site %j", async (answer, stored, asked) => {
+      [{ providerConfigKey: "another-provider", connectionId: "newer" }, "another-provider/newer"],
+      [{ connectionId: "newer" }, "cinatra-wordpress/newer"],
+      [{ providerConfigKey: "another-provider" }, "another-provider/wp-1"],
+      [{}, "cinatra-wordpress/wp-1"],
+    ])("asks the connection in the answer %j, and what it knew for a part that is not in it", async (answer, asked) => {
       for (const lands of [true, false]) {
         const t = makeDeps();
         const held: Record<string, unknown> = { "cinatra-wordpress/wp-1": before };
@@ -273,10 +273,11 @@ describe("ensureWordPressAppPasswordReconciled", () => {
         stubFetchStatus(401);
         t.devSaveInstance.mockImplementation(async () => {
           // The connection that has to be asked has the login only when it landed. The others say the opposite.
-          for (const provider of ["cinatra-wordpress", "another-provider"])
-            for (const connection of ["wp-1", "newer"]) held[`${provider}/${connection}`] = { username: "admin", password: lands ? "other-pw" : sent };
+          for (const provider of ["cinatra-wordpress", "another-provider", "third-provider"])
+            for (const connection of ["wp-1", "newer", "third"]) held[`${provider}/${connection}`] = { username: "admin", password: lands ? "other-pw" : sent };
           held[asked] = { username: "admin", password: lands ? sent : "other-pw" };
-          t.readInstanceById.mockReturnValue((stored && { id: "wp-1", ...stored }) as never);
+          // What is stored by then is another connection again. It is not the one that the save used.
+          t.readInstanceById.mockReturnValue({ id: "wp-1", providerConfigKey: "third-provider", connectionId: "third" } as never);
           return { id: "wp-1", ...answer };
         });
 
@@ -287,22 +288,6 @@ describe("ensureWordPressAppPasswordReconciled", () => {
         expect(t.devInvalidateProbeCache).toHaveBeenCalledTimes(lands ? 1 : 0);
       }
     });
-  });
-
-  it("an error while the stored site is read after the save does not end the check", async () => {
-    const t = makeDeps();
-    t.readInstanceById.mockReturnValueOnce({ id: "wp-1", username: "admin", applicationPassword: "local-pw" } as never);
-    t.readInstanceById.mockImplementationOnce(() => {
-      throw new Error("The settings cannot be read.");
-    });
-    t.devSaveInstance.mockResolvedValueOnce({ id: "wp-1", connectionId: "newer" } as never);
-    t.getNangoCredentials.mockResolvedValueOnce(null).mockResolvedValueOnce({ username: "admin", password: "local-pw" });
-
-    const r = await ensureWordPressAppPasswordReconciled(t.deps, wpInput);
-
-    expect(r).toMatchObject({ working: true, rotated: false });
-    expect(t.readInstanceById).toHaveBeenCalledTimes(2);
-    expect(t.getNangoCredentials).toHaveBeenLastCalledWith("cinatra-wordpress", "newer", { forceRefresh: true });
   });
 
   it("a FAILED mint (wp-cli Error) never overwrites — no re-save", async () => {
@@ -346,7 +331,7 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
   it("HAPPY PATH: validated save + Nango both-halves in sync → working, no fallback", async () => {
     const t = makeDeps();
     t.docker.mockReturnValueOnce({ code: 0, out: `${FIRST_WIRE_PW}\n` }); // mint
-    t.devSaveInstance.mockResolvedValueOnce({ id: "validated-1", connectionId: "connection-1" });
+    t.devSaveInstance.mockResolvedValueOnce({ id: "validated-1", connectionId: "connection-1", providerConfigKey: "another-provider" } as never);
     // post-save both-halves readback resolves to the minted credential
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: FIRST_WIRE_PW });
 
@@ -357,7 +342,7 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     expect(r.instanceId).toBe("validated-1");
     expect(r.reconcile).toMatchObject({ working: true, rotated: false });
     expect(r.reconcile.note).toMatch(/first-wire minted \+ nango-synced/);
-    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("cinatra-wordpress", "connection-1", { forceRefresh: true });
+    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("another-provider", "connection-1", { forceRefresh: true });
     // A validated first attempt does NOT re-invalidate the probe cache (no retry).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(1);
     expect(t.devInvalidateProbeCache).not.toHaveBeenCalled();
@@ -440,6 +425,24 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     );
     // It stores the site without the validated save, so it brings an id of its own.
     expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id).toMatch(/\S/);
+  });
+
+  it.each([true, false])("after the save without a check, asks the provider and the connection in its answer (login there: %s)", async (lands) => {
+    const t = makeDeps();
+    t.docker.mockReturnValueOnce({ code: 0, out: FIRST_WIRE_PW });
+    t.devSaveInstance.mockRejectedValue(new Error("Unable to retrieve the WordPress site title."));
+    t.devPersistLocalInstanceUnvalidated.mockResolvedValueOnce({ id: "stored-1", providerConfigKey: "another-provider", connectionId: "connection-1" } as never);
+    t.getNangoCredentials.mockImplementation(async (provider: string, connection: string) => {
+      const asked = provider === "another-provider" && connection === "connection-1";
+      return { username: "admin", password: asked === lands ? FIRST_WIRE_PW : "other-pw" };
+    });
+
+    const r = await firstWireWordPressInstance(t.deps, FAST_RETRY);
+
+    expect(r).toMatchObject({ ok: true, instanceId: "stored-1" });
+    if (!r.ok) throw new Error("expected ok");
+    expect(r.reconcile.note).toMatch(lands ? /instance persisted \+ nango-synced/ : /nango sync unconfirmed/);
+    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("another-provider", "connection-1", { forceRefresh: true });
   });
 
   it("SECRET BOUNDARY: a save throw whose message embeds the app-password never leaks into the surfaced note", async () => {

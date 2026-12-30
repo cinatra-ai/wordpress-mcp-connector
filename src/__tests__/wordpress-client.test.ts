@@ -1519,29 +1519,29 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     expect(h.nango.importNangoConnection).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "one" }));
   });
 
-  it("the development check of a site asks the connection that the site has when it is stored", async () => {
+  it("the development check of a site asks the provider and the connection that the site has when it is stored", async () => {
     const h = setup(site("one"));
-    h.whileTheSiteIsAsked(() => h.setRow({ instances: [site("one", { connectionId: "newer" })] }));
-    h.nango.getNangoCredentials.mockImplementation((async (_provider: string, connectionId: string) => {
-      const imports = h.nango.importNangoConnection.mock.calls as unknown as [{ connectionId: string; credentials: unknown }][];
-      return imports.find(([input]) => input.connectionId === connectionId)?.[0].credentials ?? null;
+    h.whileTheSiteIsAsked(() => h.setRow({ instances: [site("one", { connectionId: "newer", ...ANOTHER_PROVIDER })] }));
+    h.nango.getNangoCredentials.mockImplementation((async (providerConfigKey: string, connectionId: string) => {
+      const imports = h.nango.importNangoConnection.mock.calls as unknown as [Record<string, unknown>][];
+      return imports.find(([input]) => input.providerConfigKey === providerConfigKey && input.connectionId === connectionId)?.[0].credentials ?? null;
     }) as never);
     const outcome = await ensureWordPressAppPasswordReconciled(
       {
         wp: {
           readInstanceById: h.client.readWordPressInstanceById,
           devInvalidateProbeCache: vi.fn(),
-          devSaveInstance: async (input: Parameters<typeof h.client.saveWordPressInstance>[0]) => {
-            const { id, connectionId } = await h.client.saveWordPressInstance(input);
-            return { id, connectionId };
-          },
+          devSaveInstance: h.client.saveWordPressInstance,
         },
         nango: h.nango,
       } as unknown as WordPressDevSetupDeps,
       { instanceId: "one", siteUrl: "https://one.example", username: "wp-admin", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" },
     );
     expect(outcome).toMatchObject({ working: true, rotated: false });
-    expect(h.row().instances).toMatchObject([{ id: "one", connectionId: "newer" }]);
+    const used = { providerConfigKey: "another-provider", connectionId: "newer" };
+    expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(used));
+    expect(h.nango.getNangoCredentials).toHaveBeenLastCalledWith("another-provider", "newer", { forceRefresh: true });
+    expect(h.row().instances).toMatchObject([{ id: "one", ...used }]);
   });
 
   it("writes the known fields of the site in the form in which the list is read", async () => {

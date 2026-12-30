@@ -158,23 +158,15 @@ async function verifyWordPressNangoBothHalves(
   }
 }
 
-/**
- * The connection to which a save sent the login: the one in its answer. The
- * answer does not have the provider, so that one is read from the stored site.
- * Never throws: without a stored site it is the known provider.
- */
-function connectionAfterSave(
-  deps: WordPressDevSetupDeps,
-  known: { providerConfigKey: string; connectionId: string },
-  saved: { id: string; connectionId?: string } | undefined,
-): { providerConfigKey: string; connectionId: string } {
-  let providerConfigKey = known.providerConfigKey;
-  try {
-    providerConfigKey = (saved && deps.wp.readInstanceById(saved.id)?.providerConfigKey) ?? providerConfigKey;
-  } catch {
-    // The check goes on with the known provider.
-  }
-  return { providerConfigKey, connectionId: saved?.connectionId ?? known.connectionId };
+type Connection = { providerConfigKey: string; connectionId: string };
+type SavedSite = { id: string } & Partial<Connection>;
+
+/** The connection to which a save sent the login, from its answer. What the answer does not name was known before. */
+function savedConnection(known: Connection, saved: SavedSite | undefined): Connection {
+  return {
+    providerConfigKey: saved?.providerConfigKey ?? known.providerConfigKey,
+    connectionId: saved?.connectionId ?? known.connectionId,
+  };
 }
 
 /**
@@ -235,7 +227,7 @@ export async function ensureWordPressAppPasswordReconciled(
     const localOnly = deps.wp.readInstanceById(input.instanceId);
     const localOnlyPw = localOnly?.applicationPassword?.trim() || "";
     if (localOnlyPw) {
-      let saved: { id: string; connectionId?: string } | undefined;
+      let saved: SavedSite | undefined;
       try {
         saved = await deps.wp.devSaveInstance?.({
           id: input.instanceId,
@@ -248,7 +240,7 @@ export async function ensureWordPressAppPasswordReconciled(
       }
       const reSynced = await verifyWordPressNangoBothHalves(
         deps,
-        connectionAfterSave(deps, input, saved),
+        savedConnection(input, saved),
         localOnly?.username ?? input.username,
         localOnlyPw,
       );
@@ -283,7 +275,7 @@ export async function ensureWordPressAppPasswordReconciled(
   const local = deps.wp.readInstanceById(input.instanceId);
   const localPw = local?.applicationPassword?.trim() || "";
   if (localPw && localPw !== resolved.password) {
-    let saved: { id: string; connectionId?: string } | undefined;
+    let saved: SavedSite | undefined;
     try {
       saved = await deps.wp.devSaveInstance?.({
         id: input.instanceId,
@@ -296,7 +288,7 @@ export async function ensureWordPressAppPasswordReconciled(
     }
     const reSynced = await verifyWordPressNangoBothHalves(
       deps,
-      connectionAfterSave(deps, input, saved),
+      savedConnection(input, saved),
       local?.username ?? input.username,
       localPw,
     );
@@ -313,7 +305,7 @@ export async function ensureWordPressAppPasswordReconciled(
     return { working: false, rotated: false, note: "mint-failed (kept existing)" };
   }
 
-  let saved: { id: string; connectionId?: string } | undefined;
+  let saved: SavedSite | undefined;
   try {
     saved = await deps.wp.devSaveInstance?.({
       id: input.instanceId,
@@ -329,7 +321,7 @@ export async function ensureWordPressAppPasswordReconciled(
 
   // BOTH-HALVES verify — the save syncs Nango best-effort, so confirm Nango now
   // holds the fresh credential (forceRefresh bypasses the cred cache).
-  const synced = await verifyWordPressNangoBothHalves(deps, connectionAfterSave(deps, input, saved), input.username, fresh);
+  const synced = await verifyWordPressNangoBothHalves(deps, savedConnection(input, saved), input.username, fresh);
   if (!synced) {
     // Row rotated but Nango did NOT — out of sync; the next boot's churn guard
     // re-syncs from local (no re-mint).
@@ -417,7 +409,7 @@ export async function firstWireWordPressInstance(
   // The site is not stored yet, so the validated save names no id: it adds the
   // site, or stores nothing when it throws. The answer has the id.
   let persistedId = "";
-  let connectionId = "";
+  let connection: Connection = { providerConfigKey, connectionId: "" };
   let validated = false;
   let writerUnavailable = false;
   for (let attempt = 1; attempt <= maxAttempts && !validated && !writerUnavailable; attempt++) {
@@ -429,7 +421,7 @@ export async function firstWireWordPressInstance(
       await sleep(backoffMsForAttempt(attempt - 1));
     }
     try {
-      const saved = await deps.wp.devSaveInstance?.({
+      const saved: SavedSite | undefined = await deps.wp.devSaveInstance?.({
         siteUrl: LOCAL_WORDPRESS.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
         applicationPassword: appPassword,
@@ -441,7 +433,7 @@ export async function firstWireWordPressInstance(
         break;
       }
       persistedId = saved.id;
-      connectionId = saved.connectionId ?? saved.id;
+      connection = savedConnection({ providerConfigKey, connectionId: saved.id }, saved);
       validated = true;
     } catch {
       // Validation threw (most likely a transient first-wire 401 while the new
@@ -455,7 +447,7 @@ export async function firstWireWordPressInstance(
     // back to the complete unvalidated local-dev persist rather than aborting
     // the whole wire.
     try {
-      const persisted = await deps.wp.devPersistLocalInstanceUnvalidated?.({
+      const persisted: SavedSite | undefined = await deps.wp.devPersistLocalInstanceUnvalidated?.({
         id: randomUUID(),
         siteUrl: LOCAL_WORDPRESS.siteUrl,
         username: LOCAL_WORDPRESS.adminUser,
@@ -463,7 +455,7 @@ export async function firstWireWordPressInstance(
       });
       if (!persisted) throw new Error("devPersistLocalInstanceUnvalidated unavailable");
       persistedId = persisted.id;
-      connectionId = persisted.connectionId ?? persisted.id;
+      connection = savedConnection({ providerConfigKey, connectionId: persisted.id }, persisted);
     } catch {
       // Even the unvalidated persist failed — genuinely unrecoverable this
       // boot. SECRET BOUNDARY: fixed connector-owned reason only.
@@ -479,7 +471,7 @@ export async function firstWireWordPressInstance(
   // actually holds the freshly minted credential.
   const synced = await verifyWordPressNangoBothHalves(
     deps,
-    { providerConfigKey, connectionId },
+    connection,
     LOCAL_WORDPRESS.adminUser,
     appPassword,
   );
