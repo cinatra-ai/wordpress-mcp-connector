@@ -59,6 +59,9 @@ function buildConfigStore(initial: Record<string, unknown> = {}) {
       write: (connectorId: string, value: unknown) => {
         store[connectorId] = value;
       },
+      update: (connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[connectorId] = change({ ...(store[connectorId] as Record<string, unknown> | undefined) });
+      },
     },
   };
 }
@@ -891,5 +894,151 @@ describe("sendWordPressMedia", () => {
     expect(logged.capture).toHaveBeenNthCalledWith(1, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "request" }));
     expect(logged.capture).toHaveBeenNthCalledWith(2, WORDPRESS_API_CAPTURE_CHANNEL, expect.objectContaining({ kind: "response" }));
     expect(JSON.stringify(logged.capture.mock.calls)).not.toMatch(/app-pass-1|Basic /);
+  });
+});
+
+describe("saving the site of a connection in the list as it is stored at that moment", () => {
+  type Row = { loggingEnabled?: boolean; instances: unknown };
+  const site = (id: string, more: Record<string, unknown> = {}) => ({
+    ...INSTANCE,
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    providerConfigKey: "cinatra-wordpress",
+    connectionId: `connection-${id}`,
+    ...more,
+  });
+  /** A site that is not complete: it is not listed, and it stays on the row as it is. */
+  const UNFINISHED = { id: "unfinished", siteUrl: "https://unfinished.example" };
+  const REMOVED = "The WordPress site was not saved, because it was removed in the meantime.";
+  const ONE = { siteUrl: "https://newer.example", providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" };
+  const NAMED = { ...ONE, name: "Example site", applicationPassword: "app-pass-1" };
+
+  function setup(...instances: unknown[]) {
+    const config = buildConfigStore({ wordpress: { loggingEnabled: true, instances } });
+    let meanwhile: (() => void) | undefined;
+    const nango = buildNango();
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      meanwhile?.();
+      return jsonResponse(decodeURIComponent(String(url)).includes("/settings") ? { title: "Example site" } : { name: "Example user" });
+    });
+    /** What this process read earlier: a plain read answers it, a change works on what is stored. */
+    const impl = { ...config.impl, read: () => ({ loggingEnabled: true, instances: [site("earlier")] }) };
+    const { ctx } = buildCtx({
+      "@cinatra-ai/host:connector-config": impl,
+      "nango-system": nango,
+      "@cinatra-ai/host:instance-connection-gate": buildGate(),
+    });
+    const setRow = (next: Row) => {
+      config.store.wordpress = next;
+      return next;
+    };
+    const client = createWordPressClient(ctx);
+    return {
+      client,
+      impl,
+      nango,
+      row: () => config.store.wordpress as Row,
+      setRow,
+      save: (more: Partial<typeof ONE> & { orgId?: string; runBy?: string } = {}) =>
+        client.saveWordPressInstanceFromNangoConnection({ ...ONE, ...more }),
+      whileTheSiteIsAsked: (change: () => void) => {
+        meanwhile = change;
+      },
+    };
+  }
+
+  it("changes the site of the connection at its place and keeps what is beside it", async () => {
+    const h = setup(site("two"), null, site("one"), UNFINISHED);
+    const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: "one" });
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [site("two"), null, saved, UNFINISHED] });
+  });
+
+  it("keeps the other fields of the site as they are stored by then", async () => {
+    const h = setup(site("one"));
+    const newer = site("one", { blogConnectorId: "a-blog", orgId: "org-2", runBy: "user-2", another: { field: 1 } });
+    h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: false, instances: [site("two"), newer] }));
+    const saved = await h.save({ orgId: "org-3", runBy: "user-3" });
+    const { username, lastValidatedAt, updatedAt } = saved;
+    expect(h.row()).toEqual({
+      loggingEnabled: false,
+      instances: [site("two"), { ...newer, ...NAMED, username, lastValidatedAt, updatedAt }],
+    });
+  });
+
+  it("a new site keeps what is stored during the save, except a site at the same address", async () => {
+    const h = setup(site("three"));
+    h.whileTheSiteIsAsked(() =>
+      h.setRow({ loggingEnabled: false, instances: [site("two"), null, site("three", { siteUrl: `${ONE.siteUrl}/` }), UNFINISHED] }),
+    );
+    const saved = await h.save({ orgId: "org-3", runBy: "user-3" });
+    expect(saved).toMatchObject({ ...NAMED, orgId: "org-3", runBy: "user-3" });
+    expect(h.row()).toEqual({ loggingEnabled: false, instances: [saved, site("two"), null, UNFINISHED] });
+  });
+
+  it("is refused when the site of the connection is removed during the save, and writes nothing", async () => {
+    const h = setup(site("two"), site("one"));
+    let stored: Row | undefined;
+    h.whileTheSiteIsAsked(() => {
+      stored = h.setRow({ loggingEnabled: true, instances: [site("two")] });
+    });
+    await expect(h.save()).rejects.toThrow(REMOVED);
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("two")] });
+  });
+
+  it("two saves of one new connection store one site", async () => {
+    const h = setup(site("two"));
+    const [first, second] = await Promise.all([h.save(), h.save()]);
+    expect(second.id).toBe(first.id);
+    expect(h.row().instances).toEqual([second, site("two")]);
+  });
+
+  it("a connection is its provider and its id", async () => {
+    const other = site("one", { providerConfigKey: "another-provider" });
+    const h = setup(other);
+    const saved = await h.save();
+    expect(saved.id).not.toBe("one");
+    expect(h.row().instances).toEqual([saved, other]);
+    // A stored site without a provider has the one of this connector.
+    h.setRow({ instances: [other, site("two", { connectionId: ONE.connectionId, providerConfigKey: undefined })] });
+    expect((await h.save()).id).toBe("two");
+  });
+
+  it("compares the id of a connection as it stands, blanks around it too", async () => {
+    const blanks = site("two", { connectionId: ` ${ONE.connectionId} ` });
+    const h = setup(blanks);
+    const saved = await h.save({ connectionId: blanks.connectionId });
+    expect(saved).toMatchObject({ id: "two", connectionId: blanks.connectionId });
+    expect(h.row().instances).toEqual([saved]);
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    expect(h.client.readWordPressInstanceById("two")?.connectionId).toBe(blanks.connectionId);
+    h.setRow({ instances: [blanks] });
+    const other = await h.save();
+    expect(other.id).not.toBe("two");
+    expect(h.row().instances).toEqual([other, blanks]);
+  });
+
+  it("an entry that is not complete lends nothing to the site", async () => {
+    const half = { ...UNFINISHED, connectionId: ONE.connectionId, blogConnectorId: "a-blog", orgId: "org-2", runBy: "user-2" };
+    const h = setup(half);
+    const saved = await h.save();
+    expect(saved.id).not.toBe("unfinished");
+    expect([saved.blogConnectorId, saved.orgId, saved.runBy]).toEqual([undefined, undefined, undefined]);
+    expect(h.row().instances).toEqual([saved, half]);
+  });
+
+  it("a refusal before the site is stored writes nothing", async () => {
+    const h = setup(site("one"));
+    const stored = h.row();
+    h.nango.getNangoCredentials.mockResolvedValueOnce(null as never);
+    await expect(h.save()).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
+    Object.assign(h.impl, { update: undefined });
+    h.nango.getNangoCredentials.mockClear();
+    await expect(h.save()).rejects.toThrow("cannot change one setting");
+    expect(h.nango.getNangoCredentials).not.toHaveBeenCalled();
+    expect(h.row()).toBe(stored);
+    expect(stored).toEqual({ loggingEnabled: true, instances: [site("one")] });
   });
 });

@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: connecting a site through Nango keeps the sites and settings beside it as they are stored at that moment, and is refused when the site of this connection is removed during the save. This needs a Cinatra version whose settings service has `update`.
+
 - Changed: on the setup page "Connect site" stands at the right end, a connected site has a green plug beside its name instead of the label "Connected", and "Open admin" shows that it opens another website.
 
 - Added: the connector offers its API logging setting under the capability `llm-provider-surface`, so the host's Telemetry page can switch it.
