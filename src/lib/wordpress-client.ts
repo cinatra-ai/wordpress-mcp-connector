@@ -203,7 +203,8 @@ type HostConnectorConfigShape = {
   write(connectorId: string, value: unknown): void;
   /**
    * Applies a change to the row as it is stored at that moment. It may run the change more than once, so a change
-   * only computes. Without it a save of a site fails.
+   * only computes. When the change throws, nothing is written and the error comes back. Without `update` a save of a
+   * site fails.
    */
   update?(connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>): void;
 };
@@ -605,7 +606,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   function parseInstance(entry: WordPressInstanceSettings | null, now = new Date().toISOString()) {
     const instance: Partial<WordPressInstanceSettings> = entry ?? {};
     return {
-      id: String(instance.id ?? ""),
+      id: String(instance.id ?? "").trim(),
       name: String(instance.name ?? "").trim(),
       siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
       username: String(instance.username ?? "").trim(),
@@ -648,19 +649,23 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       }));
   }
 
-  /** The connection of an entry: always its provider and its id. An entry without a connection has its id as one. */
-  function connectionOf(instance: WordPressInstanceSettings): SiteConnection {
+  /**
+   * The connection of an entry: always its provider and its id. An entry without a connection has its id as one.
+   * An entry without an id of its own has none.
+   */
+  function connectionOf(instance: WordPressInstanceSettings): SiteConnection | null {
+    if (!instance.id) return null;
     return {
       providerConfigKey: instance.providerConfigKey ?? nango().providerConfigKeys.wordpress,
       connectionId: instance.connectionId ?? instance.id,
     };
   }
 
-  function isSameConnection(one: SiteConnection, other: SiteConnection) {
-    return one.connectionId === other.connectionId && one.providerConfigKey === other.providerConfigKey;
+  function isSameConnection(one: SiteConnection | null, other: SiteConnection | null) {
+    return one !== null && one.connectionId === other?.connectionId && one.providerConfigKey === other.providerConfigKey;
   }
 
-  function refuseSharedConnection(sites: WordPressInstanceSettings[], connection: SiteConnection) {
+  function refuseSharedConnection(sites: WordPressInstanceSettings[], connection: SiteConnection | null) {
     if (sites.filter((site) => isSameConnection(connectionOf(site), connection)).length > 1) {
       throw new Error(SHARED_CONNECTION);
     }
@@ -668,19 +673,24 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
 
   /**
    * The site as it is stored at this moment, complete or not; a plain read may answer an earlier row. Its
-   * connection is refused when another entry has it too.
+   * connection is refused when another entry has it too. The change fails on purpose, so nothing is written.
    */
   function storedSite(
     changeInstances: ReturnType<typeof instancesChanger>,
     isThisSite: (instance: WordPressInstanceSettings) => boolean,
   ) {
+    const onlyLooked = new Error("The stored sites were only looked at.");
     let found: WordPressInstanceSettings | undefined;
-    changeInstances((instances) => {
-      const sites = instances.map((instance) => parseInstance(instance));
-      found = sites.find(isThisSite);
-      if (found) refuseSharedConnection(sites, connectionOf(found));
-      return instances;
-    });
+    try {
+      changeInstances((instances) => {
+        const sites = instances.map((instance) => parseInstance(instance));
+        found = sites.find(isThisSite);
+        if (found) refuseSharedConnection(sites, connectionOf(found));
+        throw onlyLooked;
+      });
+    } catch (error) {
+      if (error !== onlyLooked) throw error;
+    }
     return found;
   }
 
@@ -944,8 +954,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           siteUrl: validated.siteUrl,
           username: input.username.trim(),
           applicationPassword,
-          providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-          connectionId: existing?.connectionId ?? existing?.id ?? newId,
+          ...((existing && connectionOf(existing)) ?? {
+            providerConfigKey: nango().providerConfigKeys.wordpress,
+            connectionId: newId,
+          }),
           lastValidatedAt: timestamp,
           createdAt: existing?.createdAt ?? timestamp,
           updatedAt: timestamp,
@@ -1056,8 +1068,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           siteUrl,
           username,
           applicationPassword,
-          providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
-          connectionId: existing?.connectionId ?? existing?.id ?? newId,
+          ...((existing && connectionOf(existing)) ?? {
+            providerConfigKey: nango().providerConfigKeys.wordpress,
+            connectionId: newId,
+          }),
           // lastValidatedAt intentionally omitted — this row was NOT network-validated.
           createdAt: existing?.createdAt ?? timestamp,
           updatedAt: timestamp,
@@ -1140,7 +1154,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         // The connection still belongs to the site it belonged to when it was checked.
         if (existing?.id !== known?.id) throw new Error(CHANGED_MEANWHILE);
         return {
-          id: existing?.id || newId,
+          id: existing?.id ?? newId,
           name: validated.detectedSiteTitle || validated.siteUrl,
           siteUrl: validated.siteUrl,
           username: credentials.username,

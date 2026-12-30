@@ -716,10 +716,10 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       expect(evict).not.toHaveBeenCalled();
     });
 
-    it("propagates a failed credential lookup without storing a site or evicting", async () => {
+    it("propagates a failed credential lookup without writing or evicting", async () => {
       const { provider, store, evict } = setup(null);
       await expect(provider.materialize(input)).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
-      expect(store.wordpress.instances).toEqual([]);
+      expect(store).toEqual({});
       expect(evict).not.toHaveBeenCalled();
     });
 

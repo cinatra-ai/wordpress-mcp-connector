@@ -939,6 +939,9 @@ describe("saving one site in the list as it is stored at that moment", () => {
     };
     return {
       client: createWordPressClient(ctx),
+      setRow: (next: Row) => {
+        config.store.wordpress = next;
+      },
       impl,
       nango,
       update,
@@ -955,8 +958,11 @@ describe("saving one site in the list as it is stored at that moment", () => {
       afterTheFirstLook: (change: () => void) => {
         const { update: apply } = config.impl;
         update.mockImplementationOnce((key, look) => {
-          apply(key, look);
-          change();
+          try {
+            apply(key, look);
+          } finally {
+            change();
+          }
         });
       },
       expectNothingAsked: () => {
@@ -992,6 +998,14 @@ describe("saving one site in the list as it is stored at that moment", () => {
     expect(h.sites()).toEqual([site("two"), saved]);
   });
 
+  it.each(NAMED)("a save %s, by the id in the list, changes a site that is stored with spaces around its id", async (_way, save, changed) => {
+    const h = setup(site("two"), site(" one ", { connectionId: undefined, blogConnectorId: "a-blog" }));
+    const listed = (await h.client.listWordPressInstances()).find((instance) => instance.blogConnectorId === "a-blog");
+    const saved = await save(h, listed?.id ?? "");
+    expect(saved).toMatchObject({ ...changed, id: "one", connectionId: "one", blogConnectorId: "a-blog" });
+    expect(h.sites()).toEqual([site("two"), saved]);
+  });
+
   it.each(NAMED)("a save %s is refused when the site it names is removed before it is stored", async (_way, save) => {
     const h = setup(site("two"), site("one"));
     h.afterTheFirstLook(() => h.store(site("two")));
@@ -1017,6 +1031,7 @@ describe("saving one site in the list as it is stored at that moment", () => {
   describe.each([
     ["names", { connectionId: "one" }],
     ["has as its id", { id: "one", connectionId: undefined }],
+    ["has as its id, with spaces around it", { id: " one ", connectionId: undefined }],
   ])("a connection that another entry %s", (_how, other) => {
     it.each(ALL)("is refused before anything is asked or stored, %s", async (_way, save) => {
       const own = site("own", { siteUrl: LOCAL.siteUrl, connectionId: "one" });
@@ -1036,6 +1051,29 @@ describe("saving one site in the list as it is stored at that moment", () => {
       expect(h.sites()).toEqual(now);
       expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
     });
+  });
+
+  it.each(NAMED)("a save that names an id %s and is refused writes nothing, whatever is stored", async (_way, save) => {
+    for (const instances of [{ one: site("one") }, "one", undefined, [site("two")]]) {
+      const h = setup();
+      const stored = { loggingEnabled: true, instances } as Row;
+      h.setRow(stored);
+      await expect(save(h, "one")).rejects.toThrow(REMOVED);
+      expect(h.row()).toBe(stored);
+    }
+  });
+
+  it("an entry without an id has no connection, so it is never the site that is connected", async () => {
+    const entry = (more: object) => ({ ...UNFINISHED, siteUrl: "https://other.example", ...more });
+    const now = [entry({ id: "", connectionId: "one" }), entry({ id: undefined, connectionId: "one" }), entry({ id: "  " })];
+    for (const first of [[], now.slice(0, 1), now]) {
+      const h = setup(...first);
+      h.whileTheSiteIsAsked(() => h.store(...now));
+      const saved = await h.client.saveWordPressInstanceFromNangoConnection(CONNECTION);
+      expect(saved).toMatchObject(CONNECTION);
+      expect(saved.id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(h.sites()).toEqual([saved, ...now]);
+    }
   });
 
   it("connecting a site changes the site that has this connection as its id", async () => {
