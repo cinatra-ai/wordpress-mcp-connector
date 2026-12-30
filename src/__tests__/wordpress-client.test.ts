@@ -967,9 +967,10 @@ describe("saving one site in the list as it is stored at that moment", () => {
     };
   }
   type Setup = ReturnType<typeof setup>;
-  const NAMED: [string, (h: Setup, id: string) => Promise<unknown>][] = [
-    ["by its password", (h, id) => h.client.saveWordPressInstance({ ...LOGIN, siteUrl: "https://one.example", id })],
-    ["for local development", (h, id) => h.client.persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id })],
+  /** A way to save, and what it stores for a site. */
+  const NAMED: [string, (h: Setup, id: string) => Promise<unknown>, Record<string, string>?][] = [
+    ["by its password", (h, id) => h.client.saveWordPressInstance({ ...LOGIN, siteUrl: "https://newer.example", id }), { ...LOGIN, name: "Example site", siteUrl: "https://newer.example" }],
+    ["for local development", (h, id) => h.client.persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, name: "Local", id }), { ...LOCAL, name: "Local" }],
   ];
 
   it.each(NAMED)("a save that names an id %s is refused when the stored row does not have it", async (_way, save) => {
@@ -983,11 +984,12 @@ describe("saving one site in the list as it is stored at that moment", () => {
     }
   });
 
-  it.each(NAMED)("a save %s changes the site it names, also when an earlier read did not have it", async (_way, save) => {
-    const h = setup(site("two"), site("one", { blogConnectorId: "a-blog" }));
+  it.each(NAMED)("a save %s changes the site it names, also when an earlier read did not have it", async (_way, save, changed) => {
+    const h = setup(site("two"), site("one", { blogConnectorId: "a-blog", username: "older", applicationPassword: "older" }));
     h.readEarlier();
-    expect(await save(h, " one ")).toMatchObject({ id: "one", blogConnectorId: "a-blog", connectionId: "one", orgId: "org-1" });
-    expect(h.sites().map(({ id }) => id)).toEqual(["two", "one"]);
+    const saved = await save(h, " one ");
+    expect(saved).toMatchObject({ ...changed, id: "one", blogConnectorId: "a-blog", connectionId: "one", orgId: "org-1" });
+    expect(h.sites()).toEqual([site("two"), saved]);
   });
 
   it.each(NAMED)("a save %s is refused when the site it names is removed before it is stored", async (_way, save) => {
@@ -1028,9 +1030,9 @@ describe("saving one site in the list as it is stored at that moment", () => {
     it.each(ALL)("by then is refused, %s", async (_way, save) => {
       const own = site("own", { siteUrl: LOCAL.siteUrl, connectionId: "one" });
       const h = setup(own);
-      const now = [{ ...UNFINISHED, ...other }, own];
+      const now = [own, { ...UNFINISHED, ...other }];
       h.afterTheFirstLook(() => h.store(...now));
-      await expect(save(h, "own")).rejects.toThrow("not saved");
+      await expect(save(h, "own")).rejects.toThrow(SHARED);
       expect(h.sites()).toEqual(now);
       expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
     });
@@ -1038,8 +1040,12 @@ describe("saving one site in the list as it is stored at that moment", () => {
 
   it("connecting a site changes the site that has this connection as its id", async () => {
     const h = setup(site("two"), site("one", { connectionId: undefined, blogConnectorId: "a-blog" }));
-    expect(await h.client.saveWordPressInstanceFromNangoConnection(CONNECTION)).toMatchObject({ id: "one", blogConnectorId: "a-blog" });
-    expect(h.sites().map(({ id }) => id)).toEqual(["two", "one"]);
+    // Spaces around a connection do not make it another one.
+    const connection = { ...CONNECTION, providerConfigKey: " cinatra-wordpress ", connectionId: " one " };
+    const saved = await h.client.saveWordPressInstanceFromNangoConnection(connection);
+    expect(saved).toMatchObject({ ...CONNECTION, id: "one", name: "Example site", blogConnectorId: "a-blog" });
+    expect(h.sites()).toEqual([site("two"), saved]);
+    expect(h.nango.getNangoCredentials.mock.calls.map((call: unknown[]) => call.slice(0, 2))).toEqual([["cinatra-wordpress", "one"]]);
   });
 
   it("the same connection id under another provider is another connection", async () => {

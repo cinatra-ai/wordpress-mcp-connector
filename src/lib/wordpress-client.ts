@@ -1097,7 +1097,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     runBy?: string;
   }) {
     const changeInstances = instancesChanger();
-    const connection = { providerConfigKey: input.providerConfigKey, connectionId: input.connectionId };
+    // Compared and stored in the form in which a stored one is read.
+    const connection = { providerConfigKey: input.providerConfigKey.trim(), connectionId: input.connectionId.trim() };
     const isThisSite = (instance: WordPressInstanceSettings) => isSameConnection(connectionOf(instance), connection);
     const known = storedSite(changeInstances, isThisSite);
 
@@ -1118,7 +1119,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // part of the w3-residue this module exists to close. Only
     // `resolveWordPressBasicAuth` (the content-editor read/write flows, which
     // genuinely bypass that route) gates in this file.
-    const credentials = await resolveWordPressNangoCredentials(input.providerConfigKey, input.connectionId);
+    const credentials = await resolveWordPressNangoCredentials(connection.providerConfigKey, connection.connectionId);
 
     if (!credentials) {
       throw new Error("Unable to load the WordPress credentials from Nango.");
