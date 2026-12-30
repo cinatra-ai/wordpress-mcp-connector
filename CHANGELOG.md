@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Fixed: the id of a site is read without the blanks around it, and a stored site whose id is blank is not listed.
+- Fixed: a stored site whose id is blank or has blanks at its ends is not complete, so it is not listed.
 
 - Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that the list does not have, or when another listed site has its connection under the same provider. The development setup names no id for it.
 

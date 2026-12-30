@@ -600,16 +600,11 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     return value?.raw?.trim() || value?.rendered?.trim() || "";
   }
 
-  /** The one form of an id of a site: as it is read from the list, and as it is given to find a site. */
-  function siteId(id: unknown) {
-    return String(id ?? "").trim();
-  }
-
   /** One entry of the stored list. `now` stands for a date that is not stored. */
   function readEntry(entry: WordPressInstanceSettings | null, now = new Date().toISOString()) {
     const instance: Partial<WordPressInstanceSettings> = entry ?? {};
     return {
-      id: siteId(instance.id),
+      id: String(instance.id ?? ""),
       name: String(instance.name ?? "").trim(),
       siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
       username: String(instance.username ?? "").trim(),
@@ -628,9 +623,10 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     } satisfies WordPressInstanceSettings;
   }
 
+  /** Only a complete site is listed. Its id has no blanks at its ends. */
   function isComplete(instance: WordPressInstanceSettings) {
     return Boolean(
-      instance.id && instance.name && instance.siteUrl && instance.username && instance.applicationPassword,
+      instance.id && instance.id === instance.id.trim() && instance.name && instance.siteUrl && instance.username && instance.applicationPassword,
     );
   }
 
@@ -773,8 +769,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   function readWordPressInstanceById(instanceId: string) {
-    const id = siteId(instanceId);
-    return getWordPressAPISettings().instances.find((instance) => instance.id === id) ?? null;
+    return getWordPressAPISettings().instances.find((instance) => instance.id === instanceId) ?? null;
   }
 
   async function validateWordPressInstanceConnection(input: {
@@ -920,7 +915,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const changeInstances = instancesChanger();
     // An id that is given has to be the one of a listed site, now and when the site is stored. Only a save without
     // an id adds a site.
-    const givenId = siteId(input.id) || undefined;
+    const givenId = input.id || undefined;
     const isNamed = (instance: WordPressInstanceSettings) => {
       const site = readEntry(instance);
       return site.id === givenId && isComplete(site);
@@ -1060,7 +1055,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
 
     const timestamp = new Date().toISOString();
     // An id that is given has to be the one of a listed site. Only a save without an id adds a site.
-    const givenId = siteId(input.id) || undefined;
+    const givenId = input.id || undefined;
     const newId = randomUUID();
     let nextInstance: SavedInstance | undefined;
     instancesChanger()((instances) => {

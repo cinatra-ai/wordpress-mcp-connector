@@ -1505,32 +1505,66 @@ describe("saving a site by its id in the list as it is stored at that moment", (
     }
   });
 
-  it("an id is read without the blanks around it, and a site whose id is blank is not listed", () => {
-    const h = setup();
-    h.impl.read = () => ({ instances: [site("one", { id: " one " }), site("blank", { id: "  " }), site("two")] });
-    expect(h.client.getWordPressAPISettings().instances).toEqual([site("one"), site("two")]);
-    expect(h.client.readWordPressInstanceById(" two ")).toEqual(site("two"));
-    expect(h.client.readWordPressInstanceById("  ")).toBeNull();
+  it.each([" one", "one ", "  "])("a stored site with the id %j is not complete: no read lists it, nothing finds it, and a save leaves it", async (id) => {
+    const padded = site("one", { id });
+    const h = setup(padded, site("two"));
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    const instances = [padded, site("two")];
+    expect(h.client.getWordPressAPISettings().instances).toEqual([site("two")]);
+    expect(await h.client.listWordPressInstances()).toEqual([site("two")]);
+    expect(h.client.readWordPressInstanceById(id)).toBeNull();
+    expect(() => h.client.setWordPressInstanceBlogConnector(id, "a-blog")).toThrow("not found");
+    for (const password of [PASSWORD, undefined]) await expect(h.save(id, password)).rejects.toThrow(REMOVED);
+    const local = { siteUrl: "http://localhost:8080", username: "admin", applicationPassword: PASSWORD };
+    await expect(h.client.persistLocalDevWordPressInstanceUnvalidated({ ...local, id })).rejects.toThrow(REMOVED);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A site that is added gets an id of its own, also at the connection of this one.
+    const added = await h.client.saveWordPressInstanceFromNangoConnection({ siteUrl: NEWER.siteUrl, providerConfigKey: "cinatra-wordpress", connectionId: "connection-one" });
+    expect(added.id).not.toContain(id.trim() || " ");
+    expect(h.row().instances).toEqual([added, ...instances]);
+    await h.client.deleteWordPressInstance(id);
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
+    expect(h.client.getWordPressAPISettings().instances).toEqual([added, site("two")]);
   });
 
-  it.each(SAVES)("a save %s finds and stores its site by the id without the blanks around it", async (_way, password) => {
-    const blank = site("blank", { id: "  " });
-    for (const [id, given] of [[" one ", "one"], ["one", " one "], [" one ", " one "]]) {
-      const h = setup(blank, site("one", { id, connectionId: undefined }), site("two", { id: " two " }));
-      const saved = await h.save(given, password);
-      expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "one" });
-      expect(h.row().instances).toEqual([blank, saved, site("two")]);
-      expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "one" }));
-    }
-  });
-
-  it("two listed sites whose ids differ only in the blanks around them are one site after a save", async () => {
-    const other = { siteUrl: "https://two.example" };
-    for (const [first, second] of [["one", " one "], [" one ", "one"]]) {
-      const h = setup(site("one", { id: first }), site("one", { id: second, ...other }), site("two"));
+  it("a save without a password never takes the one of a site whose id differs in the blanks at its ends", async () => {
+    const padded = site("one", { id: " one ", siteUrl: "https://padded.example", applicationPassword: "app-pass-9" });
+    const named = site("one", { applicationPassword: "app-pass-2" });
+    for (const instances of [[padded, named], [named, padded]]) {
+      fetchMock.mockClear();
+      const h = setup(...instances);
       const saved = await h.save("one");
-      expect(h.row().instances).toEqual([saved, site("two")]);
+      expect(saved).toMatchObject({ ...NEWER, id: "one", connectionId: "connection-one", applicationPassword: "app-pass-2" });
+      expect(h.row().instances).toEqual(instances.map((instance) => (instance === named ? saved : padded)));
+      const asked = JSON.stringify(fetchMock.mock.calls);
+      expect(asked).toContain(Buffer.from(`${NEWER.username}:app-pass-2`).toString("base64"));
+      expect(asked).not.toContain(Buffer.from(`${NEWER.username}:app-pass-9`).toString("base64"));
+      expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ connectionId: "connection-one", credentials: { type: "BASIC", username: NEWER.username, password: "app-pass-2" } }),
+      );
     }
+    fetchMock.mockClear();
+    const h = setup(padded);
+    await expect(h.save("one")).rejects.toThrow(REMOVED);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances: [padded] });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([" one", "one ", "  "])("the id %j that is given names no other listed site", async (id) => {
+    const instances = [site("one", { siteUrl: "http://localhost:8080" })];
+    const h = setup(...instances);
+    h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
+    expect(h.client.readWordPressInstanceById(id)).toBeNull();
+    for (const password of [PASSWORD, undefined]) await expect(h.save(id, password)).rejects.toThrow(REMOVED);
+    const local = { siteUrl: "http://localhost:8080", username: "admin", applicationPassword: PASSWORD };
+    await expect(h.client.persistLocalDevWordPressInstanceUnvalidated({ ...local, id })).rejects.toThrow(REMOVED);
+    expect(() => h.client.setWordPressInstanceBlogConnector(id, "a-blog")).toThrow("not found");
+    await h.client.deleteWordPressInstance(id);
+    expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
   });
 
   it("only a listed site with this connection and provider keeps it from another one", async () => {
@@ -1597,7 +1631,7 @@ describe("saving a site by its id in the list as it is stored at that moment", (
 
   it("only a save without an id adds a site, in front of what is stored during the save", async () => {
     const added = new Set(["", "one", "two", "three", UNFINISHED.id]);
-    for (const id of [undefined, "", "  "]) {
+    for (const id of [undefined, ""]) {
       const h = setup(site("one"));
       const instances = [site("two"), null, site("one"), UNFINISHED, site("three", { siteUrl: NEWER.siteUrl })];
       h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: false, instances }));
@@ -1686,7 +1720,7 @@ describe("the local-development save in the list as it is stored at that moment"
     };
   }
 
-  it.each([undefined, "", "  "])("a save with the id %j adds a site in front and takes the place of every entry at its address", async (id) => {
+  it.each([undefined, ""])("a save with the id %j adds a site in front and takes the place of every entry at its address", async (id) => {
     const atTheAddress = { ...HALF, siteUrl: LOCAL.siteUrl };
     const h = setup([atTheAddress, stored("two"), null, atTheAddress, HALF, atTheAddress]);
     const saved = await h.save({ id });
@@ -1738,16 +1772,13 @@ describe("the local-development save in the list as it is stored at that moment"
     }
   });
 
-  it("finds and stores its site by the id without the blanks around it", async () => {
-    const blank = stored("  ", { siteUrl: LOCAL.siteUrl });
-    const elsewhere = stored("two", { connectionId: "one", providerConfigKey: "another-provider" });
-    for (const [id, given] of [[" one ", "one"], ["one", " one "], [" one ", undefined]] as const) {
-      const h = setup([blank, stored(id, { siteUrl: LOCAL.siteUrl, connectionId: undefined }), elsewhere]);
-      const saved = await h.save({ id: given });
-      expect(saved).toMatchObject({ id: "one", connectionId: "one" });
-      expect(h.row()).toEqual({ ...REST, instances: [blank, saved, elsewhere] });
-      expect(h.nango.importNangoConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "one" }));
-    }
+  it("a stored site at the address whose id has blanks at its ends is not changed: a new site takes its place", async () => {
+    const h = setup([stored(" one ", { siteUrl: LOCAL.siteUrl }), stored("two")]);
+    const saved = await h.save();
+    expect(saved.id).toMatch(/^\S+$/);
+    expect(saved).toMatchObject({ ...LOCAL, name: LOCAL.siteUrl, connectionId: saved.id });
+    expect(saved.id).not.toBe("one");
+    expect(h.row()).toEqual({ ...REST, instances: [saved, stored("two")] });
   });
 
   it("changes the first site with the id it names, which stays the only listed one with this id, in every order", async () => {
