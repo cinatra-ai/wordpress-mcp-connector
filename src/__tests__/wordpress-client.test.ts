@@ -1023,32 +1023,28 @@ describe("saving the site of a connection in the list as it is stored at that mo
     expect((await h.save()).id).toBe("two");
   });
 
-  it("compares, reads and stores the provider in one form", async () => {
-    const blanks = " cinatra-wordpress ";
-    for (const [stored, given] of [[blanks, ONE.providerConfigKey], [ONE.providerConfigKey, blanks], [blanks, blanks]]) {
-      const h = setup(site("one", { providerConfigKey: stored }));
-      const saved = await h.save({ providerConfigKey: given });
-      expect(saved).toMatchObject({ id: "one", providerConfigKey: "cinatra-wordpress" });
+  it.each(["providerConfigKey", "connectionId"] as const)("compares, reads, stores and removes one form of the %s", async (field) => {
+    const blanks = ` ${ONE[field]} `;
+    for (const [stored, given] of [[blanks, ONE[field]], [ONE[field], blanks], [blanks, blanks]]) {
+      const h = setup(site("one", { [field]: stored }));
+      const saved = await h.save({ [field]: given });
+      expect(saved).toMatchObject({ ...NAMED, id: "one" });
       expect(h.row().instances).toEqual([saved]);
-      expect(h.nango.getNangoCredentials).toHaveBeenCalledWith("cinatra-wordpress", ONE.connectionId);
+      expect(h.nango.getNangoCredentials).toHaveBeenCalledWith(ONE.providerConfigKey, ONE.connectionId);
       h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
       await h.client.deleteWordPressInstance("one");
-      expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith("cinatra-wordpress", ONE.connectionId);
+      expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith(ONE.providerConfigKey, ONE.connectionId);
     }
   });
 
-  it("compares the id of a connection as it stands, blanks around it too", async () => {
-    const blanks = site("two", { connectionId: ` ${ONE.connectionId} ` });
-    const h = setup(blanks);
-    const saved = await h.save({ connectionId: blanks.connectionId });
-    expect(saved).toMatchObject({ id: "two", connectionId: blanks.connectionId });
-    expect(h.row().instances).toEqual([saved]);
+  it.each(["  ", 42, null])("a stored connection id that is %j is none", async (connectionId) => {
+    const h = setup(site("two", { connectionId }));
     h.impl.read = () => h.row() as ReturnType<typeof h.impl.read>;
-    expect(h.client.readWordPressInstanceById("two")?.connectionId).toBe(blanks.connectionId);
-    h.setRow({ instances: [blanks] });
-    const other = await h.save();
-    expect(other.id).not.toBe("two");
-    expect(h.row().instances).toEqual([other, blanks]);
+    expect(h.client.readWordPressInstanceById("two")?.connectionId).toBeUndefined();
+    const saved = await h.save({ connectionId: String(connectionId) });
+    expect(saved.id).not.toBe("two");
+    await h.client.deleteWordPressInstance("two");
+    expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
   });
 
   it("an entry that is not complete lends nothing to the site", async () => {

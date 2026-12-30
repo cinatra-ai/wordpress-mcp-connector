@@ -597,7 +597,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     return value?.raw?.trim() || value?.rendered?.trim() || "";
   }
 
-  /** One entry of the stored list, with its id and its connection as they stand. `now` stands for a date that is not stored. */
+  /** One entry of the stored list. `now` stands for a date that is not stored. */
   function readEntry(entry: WordPressInstanceSettings | null, now = new Date().toISOString()) {
     const instance: Partial<WordPressInstanceSettings> = entry ?? {};
     return {
@@ -607,7 +607,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       username: String(instance.username ?? "").trim(),
       applicationPassword: String(instance.applicationPassword ?? "").trim(),
       providerConfigKey: typeof instance.providerConfigKey === "string" ? instance.providerConfigKey.trim() || undefined : undefined,
-      connectionId: typeof instance.connectionId === "string" ? instance.connectionId || undefined : undefined,
+      connectionId: typeof instance.connectionId === "string" ? instance.connectionId.trim() || undefined : undefined,
       lastValidatedAt: typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
       createdAt: typeof instance.createdAt === "string" ? instance.createdAt : now,
       updatedAt: typeof instance.updatedAt === "string" ? instance.updatedAt : now,
@@ -1039,11 +1039,12 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // A connection is its provider and its id, compared and stored in the form in which the list is read. Only a
     // complete site is found, now and when the site is stored.
     const providerConfigKey = input.providerConfigKey.trim();
+    const connectionId = input.connectionId.trim();
     const placeOf = (sites: WordPressInstanceSettings[]) =>
       sites.findIndex(
         (site) =>
           isComplete(site) &&
-          site.connectionId === input.connectionId &&
+          site.connectionId === connectionId &&
           (site.providerConfigKey ?? defaultProvider) === providerConfigKey,
       );
     const sites = storedSites(changeInstances);
@@ -1066,7 +1067,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // part of the w3-residue this module exists to close. Only
     // `resolveWordPressBasicAuth` (the content-editor read/write flows, which
     // genuinely bypass that route) gates in this file.
-    const credentials = await resolveWordPressNangoCredentials(providerConfigKey, input.connectionId);
+    const credentials = await resolveWordPressNangoCredentials(providerConfigKey, connectionId);
 
     if (!credentials) {
       throw new Error("Unable to load the WordPress credentials from Nango.");
@@ -1099,7 +1100,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         username: credentials.username,
         applicationPassword: credentials.password,
         providerConfigKey,
-        connectionId: input.connectionId,
+        connectionId,
         lastValidatedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
