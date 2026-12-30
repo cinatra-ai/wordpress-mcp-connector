@@ -916,7 +916,7 @@ describe("saving the site of a connection in the list as it is stored at that mo
   const NAMED = { ...ONE, name: "Example site", applicationPassword: "app-pass-1" };
 
   function setup(...instances: unknown[]) {
-    const config = buildConfigStore({ wordpress: { loggingEnabled: true, instances } });
+    const config = buildConfigStore(structuredClone({ wordpress: { loggingEnabled: true, instances } }));
     let meanwhile: (() => void) | undefined;
     const nango = buildNango();
     fetchMock.mockImplementation(async (url: string | URL) => {
@@ -930,9 +930,11 @@ describe("saving the site of a connection in the list as it is stored at that mo
       "nango-system": nango,
       "@cinatra-ai/host:instance-connection-gate": buildGate(),
     });
+    /** A copy is stored, so a change of the stored objects themselves shows against what a case expects. */
     const setRow = (next: Row) => {
-      config.store.wordpress = next;
-      return next;
+      const stored = structuredClone(next);
+      config.store.wordpress = stored;
+      return stored;
     };
     const client = createWordPressClient(ctx);
     return {
@@ -1003,6 +1005,92 @@ describe("saving the site of a connection in the list as it is stored at that mo
     await expect(h.save()).rejects.toThrow(CHANGED);
     expect(h.row()).toBe(stored);
     expect(stored).toEqual({ loggingEnabled: true, instances: [site("three"), other] });
+  });
+
+  const ORDERS: ["before" | "after"][] = [["before"], ["after"]];
+  const inOrder = (order: "before" | "after", other: unknown, one: unknown) => (order === "before" ? [other, one] : [one, other]);
+  const shared = (more: Record<string, unknown> = {}) => site("two", { connectionId: ONE.connectionId, ...more });
+
+  it.each(ORDERS)("is refused when another site gets the connection too and stands %s the first one, and writes nothing", async (order) => {
+    for (const siteUrl of ["https://two.example", ONE.siteUrl, "https://one.example"]) {
+      const h = setup(...inOrder(order, site("two", { siteUrl }), site("one")));
+      let stored: Row | undefined;
+      const instances = inOrder(order, shared({ siteUrl }), site("one"));
+      h.whileTheSiteIsAsked(() => {
+        stored = h.setRow({ loggingEnabled: true, instances });
+      });
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ loggingEnabled: true, instances });
+    }
+  });
+
+  it.each(ORDERS)("is refused when no site had the connection and two have it by then, the other one %s", async (order) => {
+    for (const siteUrl of ["https://two.example", ONE.siteUrl]) {
+      const h = setup();
+      const instances = inOrder(order, shared({ siteUrl }), site("one", { siteUrl: ONE.siteUrl }));
+      h.whileTheSiteIsAsked(() => h.setRow({ loggingEnabled: true, instances }));
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toEqual({ loggingEnabled: true, instances });
+    }
+  });
+
+  it.each(ORDERS)("two sites that shared the connection before: the first one is saved, also when the other stands %s it by then", async (order) => {
+    const h = setup(site("one"), shared());
+    h.whileTheSiteIsAsked(() => h.setRow({ instances: inOrder(order, shared(), site("one")) }));
+    const saved = await h.save();
+    expect(saved).toMatchObject({ ...NAMED, id: "one" });
+    expect(h.row().instances).toEqual(inOrder(order, shared(), saved));
+    h.whileTheSiteIsAsked(() => h.setRow({ instances: [shared()] }));
+    h.setRow({ instances: [site("one"), shared()] });
+    await expect(h.save()).rejects.toThrow(REMOVED);
+    expect(h.row().instances).toEqual([shared()]);
+  });
+
+  it.each(ORDERS)("is refused when the site has lost the connection or is not complete by then, another site %s it", async (order) => {
+    for (const changed of [site("one", { connectionId: "connection-new" }), site("one", { applicationPassword: "" })]) {
+      const h = setup(...inOrder(order, site("two"), site("one")));
+      const instances = inOrder(order, site("two"), changed);
+      let stored: Row | undefined;
+      h.whileTheSiteIsAsked(() => {
+        stored = h.setRow({ instances });
+      });
+      await expect(h.save()).rejects.toThrow(CHANGED);
+      expect(h.row()).toBe(stored);
+      expect(stored).toEqual({ instances });
+    }
+  });
+
+  it.each(ORDERS)("a site beside it that stands %s it stays, whatever it has in common", async (order) => {
+    const beside = [
+      site("two", { siteUrl: ONE.siteUrl }),
+      shared({ providerConfigKey: "another-provider" }),
+      shared({ username: "" }),
+      site("one", { connectionId: "connection-two" }),
+    ];
+    for (const other of beside) {
+      const h = setup(...inOrder(order, other, site("one")));
+      const saved = await h.save();
+      expect(saved).toMatchObject({ ...NAMED, id: "one" });
+      expect(h.row().instances).toEqual(inOrder(order, other, saved));
+    }
+  });
+
+  it.each(ORDERS)("a new site stands in front and takes the place of every site at its address, the other one %s", async (order) => {
+    const h = setup(...inOrder(order, site("two"), site("three", { siteUrl: ONE.siteUrl })), { id: "half", siteUrl: ONE.siteUrl });
+    const saved = await h.save();
+    expect(h.row().instances).toEqual([saved, site("two")]);
+  });
+
+  it("the row itself keeps its other settings, but no password", async () => {
+    for (const instances of [[site("one")], []]) {
+      const h = setup();
+      const seed = { loggingEnabled: false, another: { field: 1 }, applicationPassword: "app-pass-3", instances };
+      h.setRow(seed);
+      const saved = await h.save();
+      expect(h.row()).toEqual({ loggingEnabled: false, another: { field: 1 }, instances: [saved] });
+      expect(h.row()).not.toHaveProperty("applicationPassword");
+    }
   });
 
   it("two saves of one new connection store one site", async () => {

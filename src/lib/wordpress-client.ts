@@ -638,7 +638,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       );
     }
     return (change: (instances: WordPressInstanceSettings[]) => WordPressInstanceSettings[]) =>
-      config.update?.("wordpress", (stored) => ({
+      // A password belongs to its site, so the row itself keeps none, as before.
+      config.update?.("wordpress", ({ applicationPassword: _password, ...stored }) => ({
         ...stored,
         instances: change(Array.isArray(stored.instances) ? (stored.instances as WordPressInstanceSettings[]) : []),
       }));
@@ -1040,15 +1041,13 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     // complete site is found, now and when the site is stored.
     const providerConfigKey = input.providerConfigKey.trim();
     const connectionId = input.connectionId.trim();
-    const placeOf = (sites: WordPressInstanceSettings[]) =>
-      sites.findIndex(
-        (site) =>
-          isComplete(site) &&
-          site.connectionId === connectionId &&
-          (site.providerConfigKey ?? defaultProvider) === providerConfigKey,
-      );
-    const sites = storedSites(changeInstances);
-    const known: WordPressInstanceSettings | undefined = sites[placeOf(sites)];
+    const hasConnection = (site: WordPressInstanceSettings) =>
+      isComplete(site) &&
+      site.connectionId === connectionId &&
+      (site.providerConfigKey ?? defaultProvider) === providerConfigKey;
+    // Every site that has the connection now; the save is for the first one.
+    const knownIds = storedSites(changeInstances).filter(hasConnection).map((site) => site.id);
+    const isKnown = knownIds.length > 0;
 
     // NOT gated here (codex round-1 finding, reverting an earlier round-0
     // over-fix). The WordPress materializer calls this function while the
@@ -1083,13 +1082,17 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     let nextInstance: WordPressInstanceSettings | undefined;
     changeInstances((instances) => {
       const entries = instances.map((instance) => readEntry(instance, timestamp));
-      const place = placeOf(entries);
-      const existing: WordPressInstanceSettings | undefined = entries[place];
-      if (known && !existing) throw new Error(REMOVED_MEANWHILE);
-      // Another site has the connection now. Only two first saves of one connection at one address are one site.
-      if (existing && existing.id !== known?.id && (known || existing.siteUrl !== validated.siteUrl)) {
+      const holders = entries.filter(hasConnection);
+      const existing = holders.find((site) => (isKnown ? site.id === knownIds[0] : site.siteUrl === validated.siteUrl));
+      // Another site got the connection, wherever it stands in the list. When no site had it, one site at this
+      // address is the one that another first save of this connection stored.
+      if (isKnown ? holders.some((site) => !knownIds.includes(site.id)) : holders.length > (existing ? 1 : 0)) {
         throw new Error(CHANGED_MEANWHILE);
       }
+      if (isKnown && !existing) {
+        throw new Error(entries.some((site) => site.id === knownIds[0]) ? CHANGED_MEANWHILE : REMOVED_MEANWHILE);
+      }
+      const place = existing ? entries.indexOf(existing) : -1;
       const binding = completeBinding(existing) ?? completeBinding(input);
       nextInstance = {
         // The other stored fields stay as they are.
