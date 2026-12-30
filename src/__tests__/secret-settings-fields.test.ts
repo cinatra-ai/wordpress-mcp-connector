@@ -20,6 +20,9 @@ function buildHost() {
       write: (id: string, value: unknown) => {
         store[id] = value;
       },
+      update: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[id] = change({ ...(store[id] as Record<string, unknown> | undefined) });
+      },
     },
     "nango-system": {
       isNangoConfigured: vi.fn(() => false),
@@ -62,14 +65,13 @@ describe("WordPress secret settings fields", () => {
       .mockResolvedValueOnce(Response.json({ title: "Dummy site" })));
 
     await createWordPressClient(ctx).saveWordPressInstance({
-      id: "dummy-site",
       siteUrl: "https://site.example",
       username: "dummy-user",
       applicationPassword: "dummy-password",
     });
 
     expect(store.wordpress).toMatchObject({
-      instances: [{ id: "dummy-site", applicationPassword: "dummy-password" }],
+      instances: [{ id: expect.stringMatching(/\S/), siteUrl: "https://site.example", applicationPassword: "dummy-password" }],
     });
   });
 
