@@ -631,21 +631,27 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   /**
-   * Answers how to change the list of sites as it is stored at that moment; the sites and settings beside the
-   * changed one stay as they are. A save takes this first, so a host without `update` refuses it at once.
+   * Answers how to change the settings as they are stored at that moment. A save takes this first, so a host without
+   * `update` refuses it at once.
    */
-  function instancesChanger() {
+  function settingsChanger() {
     const config = connectorConfig();
     if (typeof config.update !== "function") {
       throw new Error(
         "The WordPress settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
       );
     }
-    return (change: (instances: WordPressInstanceSettings[]) => WordPressInstanceSettings[]) =>
+    return (change: (stored: Record<string, unknown>) => Partial<WordPressAPISettings>) =>
       // A password belongs to its site, so the row itself keeps none, as before.
-      config.update?.("wordpress", ({ applicationPassword: _password, ...stored }) => ({
-        ...stored,
-        instances: change(Array.isArray(stored.instances) ? (stored.instances as WordPressInstanceSettings[]) : []),
+      config.update?.("wordpress", ({ applicationPassword: _password, ...stored }) => ({ ...stored, ...change(stored) }));
+  }
+
+  /** The same for the list of sites; the sites and settings beside the changed one stay as they are. */
+  function instancesChanger() {
+    const changeSettings = settingsChanger();
+    return (change: (instances: WordPressInstanceSettings[]) => WordPressInstanceSettings[]) =>
+      changeSettings(({ instances }) => ({
+        instances: change(Array.isArray(instances) ? (instances as WordPressInstanceSettings[]) : []),
       }));
   }
 
@@ -1222,30 +1228,24 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
    * the generic path.
    */
   function setWordPressInstanceBlogConnector(instanceId: string, connectorId: string): void {
-    const current = getWordPressAPISettings();
     const normalized = connectorId.trim();
     const next =
       normalized && normalized !== "default" ? normalized : undefined;
-    let found = false;
-    const instances = current.instances.map((instance) => {
-      if (instance.id !== instanceId) return instance;
-      found = true;
-      return { ...instance, blogConnectorId: next };
-    });
-    if (!found) {
-      throw new Error(`WordPress instance "${instanceId}" not found.`);
-    }
-    writeSettings({
-      loggingEnabled: current.loggingEnabled ?? true,
-      instances,
+    instancesChanger()((instances) => {
+      const entries = instances.map((instance) => readEntry(instance));
+      const isThisSite = (site: WordPressInstanceSettings) => isComplete(site) && site.id === instanceId;
+      if (!entries.some(isThisSite)) {
+        throw new Error(`WordPress instance "${instanceId}" not found.`);
+      }
+      return instances.map((instance, index) => {
+        const site = entries[index];
+        return writeEntry(instance, isThisSite(site) ? { ...site, blogConnectorId: next } : site);
+      });
     });
   }
 
   async function saveWordPressLoggingSettings(enabled: boolean) {
-    writeSettings({
-      ...readSettings(),
-      loggingEnabled: enabled,
-    });
+    settingsChanger()(() => ({ loggingEnabled: enabled }));
   }
 
   async function listWordPressInstances() {
