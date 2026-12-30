@@ -99,11 +99,14 @@ export type WordPressInstanceSettings = {
   runBy?: string;
 };
 
+/** A connection in Nango: always the provider and the id together. */
+type SiteConnection = { providerConfigKey: string; connectionId: string };
+
 type WordPressAPISettings = {
   instances: WordPressInstanceSettings[];
   loggingEnabled?: boolean;
   /** Connections that no site has any more, while they are removed. No site gets one of them. */
-  connectionsBeingRemoved?: string[];
+  connectionsBeingRemoved?: SiteConnection[];
 };
 
 type WordPressPostRecord = {
@@ -395,6 +398,7 @@ export type WordPressClient = {
 export function createWordPressClient(ctx: ExtensionHostContext): WordPressClient {
   const CHANGED_MEANWHILE =
     "The WordPress site was not saved, because it was changed or removed in the meantime. Try again.";
+  const REMOVED_MEANWHILE = "The WordPress site was not saved, because it was removed in the meantime.";
   const NEW_ADDRESS_NEEDS_PASSWORD = "Enter the application password to change the address of the WordPress site.";
 
   function hostService<T>(capability: string): T {
@@ -437,78 +441,95 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
         "The WordPress settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
       );
     }
-    return (change: (instances: WordPressInstanceSettings[], beingRemoved: string[]) => Partial<WordPressAPISettings>) =>
+    return (change: (instances: WordPressInstanceSettings[], beingRemoved: SiteConnection[]) => Partial<WordPressAPISettings>) =>
       config.update?.("wordpress", (stored) => ({
         ...stored,
         ...change(
           Array.isArray(stored.instances) ? (stored.instances as WordPressInstanceSettings[]) : [],
-          Array.isArray(stored.connectionsBeingRemoved) ? (stored.connectionsBeingRemoved as string[]) : [],
+          Array.isArray(stored.connectionsBeingRemoved) ? (stored.connectionsBeingRemoved as SiteConnection[]) : [],
         ),
       }));
   }
 
-  /** The connection of an entry; one without a connection has its id as one. */
-  function connectionOf(instance: WordPressInstanceSettings) {
-    return instance.connectionId ?? instance.id;
+  /** The sites as they are stored at this moment, complete or not; a plain read may answer an earlier row. */
+  function storedSites(changeSettings: ReturnType<typeof settingsChanger>): WordPressInstanceSettings[] {
+    let sites: WordPressInstanceSettings[] = [];
+    changeSettings((instances) => {
+      sites = instances.map((instance) => parseInstance(instance));
+      return {};
+    });
+    return sites;
+  }
+
+  /** The connection of an entry: always its provider and its id. An entry without a connection has its id as one. */
+  function connectionOf(instance: WordPressInstanceSettings): SiteConnection {
+    return {
+      providerConfigKey: instance.providerConfigKey ?? nango().providerConfigKeys.wordpress,
+      connectionId: instance.connectionId ?? instance.id,
+    };
+  }
+
+  function isSameConnection(one: SiteConnection, other: SiteConnection) {
+    return one.connectionId === other.connectionId && one.providerConfigKey === other.providerConfigKey;
   }
 
   /**
-   * Changes the list of sites, and answers the entries whose connection no entry has afterwards. The same change of
-   * the row notes these connections, so no site gets one before `removeConnections` is done. `made` is an entry
-   * whose connection was made outside the row.
+   * Changes the list of sites, and answers the connections that no entry has afterwards. The same change of the
+   * row notes them, so no site gets one before `removeConnections` is done. `made` is the connection of an entry
+   * that was made outside the row.
    */
   function changeSites(
     changeSettings: ReturnType<typeof settingsChanger>,
-    change: (instances: WordPressInstanceSettings[], beingRemoved: string[]) => WordPressInstanceSettings[],
-    made: WordPressInstanceSettings[] = [],
+    change: (instances: WordPressInstanceSettings[], beingRemoved: SiteConnection[]) => WordPressInstanceSettings[],
+    made: SiteConnection[] = [],
   ) {
-    let unused: WordPressInstanceSettings[] = [];
+    let unused: SiteConnection[] = [];
     changeSettings((stored, beingRemoved) => {
       const instances = change(stored, beingRemoved);
-      const used = new Set(instances.map((instance) => connectionOf(parseInstance(instance))));
-      unused = [...stored.map((instance) => parseInstance(instance)), ...made].filter(
-        (instance) => connectionOf(instance) && !used.has(connectionOf(instance)),
+      const used = instances.map((instance) => connectionOf(parseInstance(instance)));
+      unused = [...stored.map((instance) => connectionOf(parseInstance(instance))), ...made].filter(
+        (connection) => connection.connectionId && !used.some((other) => isSameConnection(other, connection)),
       );
-      return { instances, ...noted([...beingRemoved, ...unused.map(connectionOf)]) };
+      return { instances, ...noted([...beingRemoved, ...unused]) };
     });
     return unused;
   }
 
-  function noted(connectionIds: string[]) {
-    return { connectionsBeingRemoved: connectionIds.length ? connectionIds : undefined };
+  function noted(connections: SiteConnection[]) {
+    return { connectionsBeingRemoved: connections.length ? connections : undefined };
   }
 
   /**
-   * Removes the connections that `changeSites` answered, with core's saved records, and then their notes.
-   * With `made`, it first looks once more whether the connection of that site still has an entry.
+   * Removes the connections that `changeSites` answered, and then their notes. Core's saved record of a connection
+   * knows only its id, so it stays while an entry has this id. With `made`, it first looks once more whether the
+   * connection of that site still has an entry.
    */
   async function removeConnections(
     changeSettings: ReturnType<typeof settingsChanger>,
-    unused: WordPressInstanceSettings[],
+    unused: SiteConnection[],
     made?: WordPressInstanceSettings,
   ) {
     const all = [...unused];
     if (made) {
       try {
-        all.push(...changeSites(changeSettings, (instances) => instances, [made]));
+        all.push(...changeSites(changeSettings, (instances) => instances, [connectionOf(made)]));
       } catch (err) {
         warnNotRemoved(err);
       }
     }
     if (!all.length) return;
     try {
-      for (const instance of all) {
-        const connectionId = connectionOf(instance);
-        await nango().removeNangoConnectionRecord("wordpress", connectionId).catch(warnNotRemoved);
+      for (const { providerConfigKey, connectionId } of all) {
+        if (!storedSites(changeSettings).some((site) => connectionOf(site).connectionId === connectionId)) {
+          await nango().removeNangoConnectionRecord("wordpress", connectionId).catch(warnNotRemoved);
+        }
         if (!nango().isNangoConfigured()) continue;
-        await nango()
-          .deleteNangoConnection(instance.providerConfigKey ?? nango().providerConfigKeys.wordpress, connectionId)
-          .catch(warnNotRemoved);
+        await nango().deleteNangoConnection(providerConfigKey, connectionId).catch(warnNotRemoved);
       }
       changeSettings((_instances, beingRemoved) => {
         const left = [...beingRemoved];
-        for (const instance of all) {
-          const place = left.indexOf(connectionOf(instance));
+        for (const connection of all) {
+          const place = left.findIndex((note) => isSameConnection(note, connection));
           if (place >= 0) left.splice(place, 1);
         }
         return noted(left);
@@ -528,16 +549,17 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       replacesSameAddress: boolean;
       build: (
         existing: WordPressInstanceSettings | undefined,
-        row: { isShared: (connectionId: string) => boolean; beingRemoved: string[] },
+        row: { isShared: (connection: SiteConnection) => boolean; beingRemoved: SiteConnection[] },
       ) => WordPressInstanceSettings;
     },
-  ): { saved: WordPressInstanceSettings; unused: WordPressInstanceSettings[] } {
+  ): { saved: WordPressInstanceSettings; unused: SiteConnection[] } {
     let saved: WordPressInstanceSettings | undefined;
     const unused = changeSites(changeSettings, (instances, beingRemoved) => {
       const parsed = instances.map((instance) => parseInstance(instance, input.now));
       const place = parsed.findIndex(input.isThisSite);
       const next = input.build(parsed[place], {
-        isShared: (connectionId) => parsed.some((other, index) => index !== place && connectionOf(other) === connectionId),
+        isShared: (connection) =>
+          parsed.some((other, index) => index !== place && isSameConnection(connectionOf(other), connection)),
         beingRemoved,
       });
       saved = next;
@@ -756,11 +778,6 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
   }
 
   /** Such a site as the row has it now, complete or not. */
-  function storedSite(isThisSite: (instance: WordPressInstanceSettings) => boolean) {
-    const { instances } = readSettings();
-    return Array.isArray(instances) ? instances.map((instance) => parseInstance(instance)).find(isThisSite) : undefined;
-  }
-
   /** A failure to remove a connection does not stop the save. */
   function warnNotRemoved(err: unknown) {
     console.warn(
@@ -963,11 +980,12 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const enteredPassword = input.applicationPassword?.trim();
     const givenId = input.id?.trim();
     const isThisSite = (instance: WordPressInstanceSettings) => Boolean(givenId) && instance.id === givenId;
-    const isKnown = Boolean(storedSite(isThisSite));
-    const listed = givenId ? readWordPressInstanceById(givenId) : null;
-    const applicationPassword = enteredPassword || listed?.applicationPassword || "";
+    // An id that is given has to be in the stored row, now and when the site is stored.
+    const known = givenId ? storedSites(changeSettings).find(isThisSite) : undefined;
+    if (givenId && !known) throw new Error(REMOVED_MEANWHILE);
+    const applicationPassword = enteredPassword || known?.applicationPassword || "";
     // A stored password belongs to the stored address.
-    if (!enteredPassword && listed && listed.siteUrl !== normalizeSiteUrl(input.siteUrl)) {
+    if (!enteredPassword && known && known.siteUrl !== normalizeSiteUrl(input.siteUrl)) {
       throw new Error(NEW_ADDRESS_NEEDS_PASSWORD);
     }
 
@@ -996,9 +1014,8 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       isThisSite,
       replacesSameAddress: false,
       build: (existing, { isShared }) => {
-        // Only what was checked is saved: the site is still there, and without a new password it has the same address
-        // and password.
-        if (isKnown && !existing) throw new Error(CHANGED_MEANWHILE);
+        if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+        // Only what was checked is saved: without a new password the site has the same address and password.
         if (
           !enteredPassword &&
           (existing?.siteUrl !== validated.siteUrl || existing.applicationPassword !== applicationPassword)
@@ -1014,7 +1031,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
           connectionId:
             existing?.siteUrl === validated.siteUrl && !isShared(connectionOf(existing))
-              ? connectionOf(existing)
+              ? connectionOf(existing).connectionId
               : ownConnectionId,
           lastValidatedAt: timestamp,
           createdAt: existing?.createdAt ?? timestamp,
@@ -1114,11 +1131,14 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     const isThisSite = (instance: WordPressInstanceSettings) =>
       givenId ? instance.id === givenId : isComplete(instance) && instance.siteUrl === siteUrl;
     const changeSettings = settingsChanger();
+    // An id that is given has to be in the stored row, now and when the site is stored.
+    if (givenId && !storedSites(changeSettings).some(isThisSite)) throw new Error(REMOVED_MEANWHILE);
     const { saved: nextInstance, unused } = storeInstance(changeSettings, {
       now: timestamp,
       isThisSite,
-      replacesSameAddress: true,
+      replacesSameAddress: false,
       build: (existing, { isShared }) => {
+        if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
         return {
           id: existing?.id || newId,
           name: input.name?.trim() || existing?.name || siteUrl,
@@ -1127,7 +1147,9 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
           applicationPassword,
           providerConfigKey: existing?.providerConfigKey ?? nango().providerConfigKeys.wordpress,
           connectionId:
-            existing?.siteUrl === siteUrl && !isShared(connectionOf(existing)) ? connectionOf(existing) : ownConnectionId,
+            existing?.siteUrl === siteUrl && !isShared(connectionOf(existing))
+              ? connectionOf(existing).connectionId
+              : ownConnectionId,
           // lastValidatedAt intentionally omitted — this row was NOT network-validated.
           createdAt: existing?.createdAt ?? timestamp,
           updatedAt: timestamp,
@@ -1169,11 +1191,13 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
     runBy?: string;
   }) {
     const changeSettings = settingsChanger();
-    const isThisSite = (instance: WordPressInstanceSettings) => connectionOf(instance) === input.connectionId;
+    const connection = { providerConfigKey: input.providerConfigKey, connectionId: input.connectionId };
+    const isThisSite = (instance: WordPressInstanceSettings) => isSameConnection(connectionOf(instance), connection);
+    const isBeingRemoved = (notes: SiteConnection[]) => notes.some((note) => isSameConnection(note, connection));
     let known: WordPressInstanceSettings | undefined;
     // Asked of the row as it is stored now; a plain read may answer an earlier one.
     changeSettings((instances, beingRemoved) => {
-      if (beingRemoved.includes(input.connectionId)) throw new Error(CHANGED_MEANWHILE);
+      if (isBeingRemoved(beingRemoved)) throw new Error(CHANGED_MEANWHILE);
       known = instances.map((instance) => parseInstance(instance)).find(isThisSite);
       return {};
     });
@@ -1214,7 +1238,7 @@ export function createWordPressClient(ctx: ExtensionHostContext): WordPressClien
       replacesSameAddress: true,
       build: (existing, { beingRemoved }) => {
         // The connection still belongs to the site it belonged to when it was checked.
-        if (existing?.id !== known?.id || beingRemoved.includes(input.connectionId)) throw new Error(CHANGED_MEANWHILE);
+        if (existing?.id !== known?.id || isBeingRemoved(beingRemoved)) throw new Error(CHANGED_MEANWHILE);
         return {
           id: existing?.id || newId,
           name: validated.detectedSiteTitle || validated.siteUrl,

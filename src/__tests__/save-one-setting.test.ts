@@ -79,6 +79,8 @@ const sites = () => stored.instances as Site[];
 /** Settings as the row holds them: a field that is undefined is not there. */
 const asStored = (value: unknown) => JSON.parse(JSON.stringify(value)) as Site;
 const NEW_SITE = { siteUrl: "https://new.example", username: "made-up-user", applicationPassword: "made-up-password" };
+/** A connection as the row notes it. */
+const connection = (connectionId: string, providerConfigKey = "cinatra-wordpress") => ({ providerConfigKey, connectionId });
 const LOCAL = { siteUrl: "http://localhost:8080", username: "made-up-user", applicationPassword: "made-up-password" };
 const CONNECTION = { siteUrl: "https://new.example", providerConfigKey: "cinatra-wordpress", connectionId: "conn-new" };
 
@@ -243,9 +245,9 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it("a note of another removal stays until that one is done", async () => {
-    stored = { ...stored, instances: [site("one"), site("one")], connectionsBeingRemoved: ["one", "another"] };
+    stored = { ...stored, instances: [site("one"), site("one")], connectionsBeingRemoved: [connection("one"), connection("another")] };
     await client().deleteWordPressInstance("one");
-    expect(stored).toEqual({ loggingEnabled: true, instances: [], connectionsBeingRemoved: ["another", "one"] });
+    expect(stored).toEqual({ loggingEnabled: true, instances: [], connectionsBeingRemoved: [connection("another"), connection("one")] });
   });
 
   it("a connection that is made for a site which is gone by then is removed again", async () => {
@@ -307,11 +309,61 @@ describe("saving one WordPress setting or site", () => {
     ["a site that is not complete", { id: "one", blogConnectorId: "a-blog" }],
   ])("changing %s with a password is refused when it is removed by then", async (_what, known) => {
     read = { ...read, instances: [site("two"), known] };
+    stored = structuredClone(read);
     meanwhile = () => {
       stored = { ...stored, instances: [site("two")] };
     };
     await expect(client().saveWordPressInstance({ ...NEW_SITE, id: "one" })).rejects.toThrow("not saved");
     expect(sites()).toEqual([site("two")]);
+  });
+
+  it.each([
+    ["by its password", NEW_SITE, () => client().saveWordPressInstance({ ...NEW_SITE, id: "one" })],
+    ["for local development", LOCAL, () => client().persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "one" })],
+  ])("a save that names an id %s is refused when the stored row does not have it", async (_way, { siteUrl }, save) => {
+    hasNango = true;
+    // What was read earlier does not count, whether it has the site or not.
+    read = { ...read, instances: [] };
+    stored = { ...stored, instances: [site("one"), site("two")] };
+    expect(await save()).toMatchObject({ id: "one", siteUrl });
+    expect(sites().map(({ id }) => id)).toEqual(["one", "two"]);
+    askSite.mockClear();
+    importNangoConnection.mockClear();
+    for (const earlier of [[site("one")], []]) {
+      read = { ...read, instances: earlier };
+      stored = { ...stored, instances: [site("two")] };
+      await expect(save()).rejects.toThrow("The WordPress site was not saved, because it was removed in the meantime.");
+      expect(sites()).toEqual([site("two")]);
+    }
+    expect(askSite).not.toHaveBeenCalled();
+    expect(importNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("the local development save is refused when the site is removed right before it is stored", async () => {
+    const update: typeof config.update = (key, change) => {
+      config.update(key, change);
+      stored = { ...stored, instances: [site("two")] };
+    };
+    const save = client({ ...config, update }).persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "one" });
+    await expect(save).rejects.toThrow("The WordPress site was not saved, because it was removed in the meantime.");
+    expect(sites()).toEqual([site("two")]);
+  });
+
+  it("the same connection id under another provider is another connection", async () => {
+    hasNango = true;
+    const older = site("older", { connectionId: "one", providerConfigKey: "older-provider" });
+    stored = { ...stored, instances: [site("one"), older], connectionsBeingRemoved: [connection("one", "third-provider")] };
+    const connect = { siteUrl: "https://older.example", providerConfigKey: "cinatra-wordpress", connectionId: "one" };
+    await client().deleteWordPressInstance("one");
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
+    // Core keeps one saved record for an id, and "older" still has this id.
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+    const saved = await client().saveWordPressInstanceFromNangoConnection(connect);
+    expect(sites()).toEqual([asStored(saved)]);
+    expect(saved).toMatchObject(connect);
+    expect(deleteNangoConnection.mock.calls.slice(1)).toEqual([["older-provider", "one"]]);
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(stored.connectionsBeingRemoved).toEqual([connection("one", "third-provider")]);
   });
 
   it("changing a site with a password stores the password of that save", async () => {
@@ -360,8 +412,8 @@ describe("saving one WordPress setting or site", () => {
   });
 
   it.each([
-    ["at first", ["conn-new"], []],
-    ["by then", [], ["conn-new"]],
+    ["at first", [connection("conn-new")], []],
+    ["by then", [], [connection("conn-new")]],
   ])("connecting a site is refused when its connection is being removed %s", async (_when, first, then) => {
     stored = { ...stored, connectionsBeingRemoved: first };
     meanwhile = () => {
@@ -379,14 +431,11 @@ describe("saving one WordPress setting or site", () => {
     expect(sites()).toEqual([asStored(saved)]);
   });
 
-  it.each([
-    ["a new connection", () => client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, siteUrl: LOCAL.siteUrl })],
-    ["the local development save", () => client().persistLocalDevWordPressInstanceUnvalidated({ ...LOCAL, id: "new" })],
-  ])("%s at a stored address takes the place of the site there with its connection, and keeps one that is not complete", async (_way, save) => {
+  it("a new connection at a stored address takes the place of the site there with its connection, and keeps one that is not complete", async () => {
     hasNango = true;
     const half = { id: "half", siteUrl: LOCAL.siteUrl, blogConnectorId: "a-blog" };
     stored = { ...stored, instances: [site("one"), site("same", { siteUrl: LOCAL.siteUrl }), half] };
-    const saved = await save();
+    const saved = await client().saveWordPressInstanceFromNangoConnection({ ...CONNECTION, siteUrl: LOCAL.siteUrl });
     expect(sites()).toEqual([asStored(saved), site("one"), half]);
     expect(saved.siteUrl).toBe(LOCAL.siteUrl);
     expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "same"]]);
@@ -424,17 +473,6 @@ describe("saving one WordPress setting or site", () => {
     expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
     expect(removeNangoConnectionRecord.mock.calls).toEqual([["wordpress", "one"]]);
     expect(stored).toEqual({ loggingEnabled: true, instances: [site("two"), site("three")] });
-  });
-
-  it("removing a site leaves a site that is saved with its id meanwhile, and the connection of that one", async () => {
-    hasNango = true;
-    let again: unknown;
-    removeNangoConnectionRecord.mockImplementationOnce(async () => {
-      again = await client().saveWordPressInstance({ ...NEW_SITE, id: "one" });
-    });
-    await client().deleteWordPressInstance("one");
-    expect(sites()).toEqual([asStored(again)]);
-    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-wordpress", "one"]]);
   });
 
   it("removing a site keeps a connection that another stored entry has too", async () => {

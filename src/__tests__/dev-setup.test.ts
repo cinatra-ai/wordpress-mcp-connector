@@ -339,12 +339,13 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     // Exactly two validated-save attempts, and NO re-mint (docker exec once).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(2);
     expect(t.docker).toHaveBeenCalledTimes(1);
-    // Both attempts used the SAME minted password + SAME up-front id.
+    // Both attempts used the SAME minted password.
     const firstPw = t.devSaveInstance.mock.calls[0][0].applicationPassword;
     const secondPw = t.devSaveInstance.mock.calls[1][0].applicationPassword;
     expect(firstPw).toBe(FIRST_WIRE_PW);
     expect(secondPw).toBe(FIRST_WIRE_PW);
-    expect(t.devSaveInstance.mock.calls[1][0].id).toBe(t.devSaveInstance.mock.calls[0][0].id);
+    // It names no id: the site is not stored yet.
+    for (const [input] of t.devSaveInstance.mock.calls) expect(input).not.toHaveProperty("id");
     // The probe cache is evicted before the retry so no stale auth_error verdict.
     expect(t.devInvalidateProbeCache).toHaveBeenCalledWith("http://localhost:8080");
     // No fallback to the unvalidated persist.
@@ -382,11 +383,9 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
-    // The validated save and the fallback must use the SAME up-front id.
-    const savedId = t.devSaveInstance.mock.calls[0][0].id;
-    const fallbackId = t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id;
-    expect(savedId).toBeTruthy();
-    expect(fallbackId).toBe(savedId);
+    // Neither save names an id: the site is not stored yet.
+    expect(t.devSaveInstance.mock.calls[0][0]).not.toHaveProperty("id");
+    expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0]).not.toHaveProperty("id");
   });
 
   it("SECRET BOUNDARY: a save throw whose message embeds the app-password never leaks into the surfaced note", async () => {

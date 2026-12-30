@@ -65,14 +65,13 @@ describe("WordPress secret settings fields", () => {
       .mockResolvedValueOnce(Response.json({ title: "Dummy site" })));
 
     await createWordPressClient(ctx).saveWordPressInstance({
-      id: "dummy-site",
       siteUrl: "https://site.example",
       username: "dummy-user",
       applicationPassword: "dummy-password",
     });
 
     expect(store.wordpress).toMatchObject({
-      instances: [{ id: "dummy-site", applicationPassword: "dummy-password" }],
+      instances: [{ siteUrl: "https://site.example", applicationPassword: "dummy-password" }],
     });
   });
 
