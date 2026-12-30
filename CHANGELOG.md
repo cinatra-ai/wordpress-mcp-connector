@@ -5,6 +5,24 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: removing a site works on the sites as they are stored at that moment and keeps the rest of the row. A connection that another site has stays.
+
+- Fixed: the log switch and the choice of a blog connector change their own setting and keep the rest, on the settings as they are stored at that moment.
+
+- Fixed: a stored site whose id is blank or has blanks at its ends is not complete, so it is not listed.
+
+- Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that the list does not have, or when another listed site has its connection under the same provider. The development setup names no id for it.
+
+- Fixed: a save that names a site by its id is refused when the list does not have this site, when its address or login changes or it is removed during the save, or when another listed site has its connection under the same provider. The development setup checks the connection that the answer of the save names. The save keeps the sites and settings beside it as they are stored at that moment. The development setup names no id when it adds its site.
+
+- Fixed: connecting a site through Nango keeps the sites and settings beside it as they are stored at that moment, and is refused when, during the save, the id, address or login of the site of this connection changes, the site is removed, or another site gets the connection. This needs a Cinatra version whose settings service has `update`.
+
+- Changed: on the setup page "Connect site" stands at the right end, a connected site has a green plug beside its name instead of the label "Connected", and "Open admin" shows that it opens another website.
+
+- Added: the connector offers its API logging setting under the capability `llm-provider-surface`, so the host's Telemetry page can switch it.
+
+- refactor: the connector starts no agent. The code that passed a content edit to an agent was called by nobody and is removed, with the exports `./widget-chat-tool` and `./mcp-relay` and the setting `content_editor_a2a_url`
+
 - When you have an active organization, saving a new or unbound WordPress connection in settings now links the site to you and that organization.
 
 - The connector now saves WordPress instances from Nango connections and clears the site's probe and catalog caches after each successful save. A personal connection is kept with its person.

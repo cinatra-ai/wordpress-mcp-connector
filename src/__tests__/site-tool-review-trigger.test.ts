@@ -52,7 +52,6 @@ function registerStubDeps(extra: Partial<WordPressConnectorDeps> = {}) {
   registerWordPressConnector({
     decodeCursor: (cursor?: string) => (cursor ? Number(cursor) || 0 : 0),
     buildListPage: (items, total, offset, limit) => ({ items, total }),
-    dispatchContentEditor: vi.fn(async () => "{}"),
     deleteInstance: vi.fn(async () => {}),
     listMcpInstances: listMcpInstancesMock,
     probeMcpAdapter: async () => "registered" as const,

@@ -531,13 +531,5 @@ export function createWordPressPrimitiveHandlers() {
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       });
     },
-
-    // `wordpress_content_editor_run` is NOT in this map. cinatra-ai/cinatra
-    // #2022 S7 extracted it into its own relay-only module (`./relay`,
-    // `runContentEditorRelay`) — a DISPATCH primitive that must never be a
-    // model-visible MCP tool (cinatra#246), now structurally impossible to
-    // reach via `registerWordPressPrimitives()`'s tools/list registration
-    // loop since it is never part of this handlers object. Callers (the
-    // widget-chat tool) import `runContentEditorRelay` directly.
   } as const;
 }

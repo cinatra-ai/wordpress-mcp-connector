@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { useRouter } from "next/navigation";
-import NangoFrontend from "@nangohq/frontend";
+import { useConnectWindow } from "@cinatra-ai/sdk-ui/connect-window";
 import type { NangoFrontendConfig } from "@cinatra-ai/sdk-ui/marketplace";
 import { toast } from "@cinatra-ai/sdk-ui/toast";
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
@@ -25,10 +25,11 @@ export function WordPressNangoConnectCard({
   connectionServiceReady?: boolean;
 }) {
   const router = useRouter();
+  const open = useConnectWindow();
   const fieldId = useId();
   const [siteUrl, setSiteUrl] = useState("");
   const [pending, setPending] = useState(false);
-  const ready = connectionServiceReady ?? Boolean(nangoFrontendConfig?.apiURL);
+  const ready = open !== null && (connectionServiceReady ?? Boolean(nangoFrontendConfig?.apiURL));
 
   async function handleConnect() {
     const normalizedSiteUrl = siteUrl.trim();
@@ -36,7 +37,7 @@ export function WordPressNangoConnectCard({
       return;
     }
 
-    if (!ready) {
+    if (!ready || !open) {
       router.push("/configuration/environment?tab=connections");
       return;
     }
@@ -49,48 +50,42 @@ export function WordPressNangoConnectCard({
     setPending(true);
 
     try {
-      const nangoFrontend = new NangoFrontend();
-      const connect = nangoFrontend.openConnectUI({
-        ...(nangoFrontendConfig?.baseURL ? { baseURL: nangoFrontendConfig.baseURL } : {}),
-        ...(nangoFrontendConfig?.apiURL ? { apiURL: nangoFrontendConfig.apiURL } : {}),
-        onEvent: async (event) => {
-          if (event.type === "connect") {
-            try {
-              const response = await fetch("/api/nango/connections/save", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  connectorKey: "wordpress",
-                  providerConfigKey: event.payload.providerConfigKey,
-                  connectionId: event.payload.connectionId,
-                  siteUrl: normalizedSiteUrl,
-                }),
-              });
+      const connect = await open({
+        settings: nangoFrontendConfig,
+        async onConnected({ providerConfigKey, connectionId }) {
+          try {
+            const response = await fetch("/api/nango/connections/save", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                connectorKey: "wordpress",
+                providerConfigKey,
+                connectionId,
+                siteUrl: normalizedSiteUrl,
+              }),
+            });
 
-              if (!response.ok) {
-                const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-                throw new Error(payload?.error ?? "Unable to save the WordPress connection.");
-              }
-
-              setPending(false);
-              setSiteUrl("");
-              router.refresh();
-            } catch (error) {
-              setPending(false);
-              toast.error(error instanceof Error ? error.message : "Unable to save the WordPress connection.");
+            if (!response.ok) {
+              const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+              throw new Error(payload?.error ?? "Unable to save the WordPress connection.");
             }
-          }
 
-          if (event.type === "error") {
             setPending(false);
-            toast.error(event.payload.errorMessage || "Authorization failed.");
-          }
-
-          if (event.type === "close") {
+            setSiteUrl("");
+            router.refresh();
+          } catch (error) {
             setPending(false);
+            toast.error(error instanceof Error ? error.message : "Unable to save the WordPress connection.");
           }
+        },
+        onError(message) {
+          setPending(false);
+          toast.error(message || "Authorization failed.");
+        },
+        onClosed() {
+          setPending(false);
         },
       });
 
@@ -139,10 +134,12 @@ export function WordPressNangoConnectCard({
           Enter your WordPress site domain, then provide the WordPress username and application password in the connection flow.
         </FieldDescription>
       </Field>
-      <Button type="button" onClick={handleConnect} disabled={pending} className="mt-[22px]">
-        {ready ? <PlugConnected data-icon="inline-start" aria-hidden="true" /> : null}
-        {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
-      </Button>
+      <div className="mt-[22px] flex justify-end">
+        <Button type="button" onClick={handleConnect} disabled={pending}>
+          {ready ? <PlugConnected data-icon="inline-start" aria-hidden="true" /> : null}
+          {pending ? "Opening connection..." : !ready ? "Configure connection service" : "Connect site"}
+        </Button>
+      </div>
     </div>
   );
 }

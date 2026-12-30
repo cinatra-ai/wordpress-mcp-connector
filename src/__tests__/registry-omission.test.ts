@@ -5,17 +5,8 @@ import { registerWordPressPrimitives } from "../mcp/registry";
 // cinatra-ai/cinatra#2022 S7 (PR-θ) FINAL rewrite. Two invariants, permanently
 // load-bearing:
 //
-// (1) cinatra#246 regression guard — the content-editor RELAY
-//     (`wordpress_content_editor_run`) must NOT be registered as a
-//     self-MCP tool: when the wordpress-content-editor agent has the cinatra
-//     MCP server injected, a visible dispatcher tool let the model call it
-//     and re-dispatch itself (observed recursive mcp_call -> 504). The host
-//     relays to the agent directly via dispatchContentEditorViaA2A. The relay
-//     was extracted into its own module (`../mcp/relay.ts`,
-//     `runContentEditorRelay`) and is no longer part of the handlers map
-//     `registerWordPressPrimitives` iterates over at all — this assertion
-//     holds structurally, not just by an explicit skip-by-name check in the
-//     registration loop.
+// (1) The connector starts no agent (cinatra#4530), so it offers no tool that
+//     does. `wordpress_content_editor_run` was such a tool.
 //
 // (2) The 12 old `wordpress_*` facade tools (the 10 always-dead entries plus
 //     `wordpress_post_get`/`wordpress_post_update`, deleted under D4-REVISED)
@@ -40,8 +31,6 @@ describe("registerWordPressPrimitives — post-deletion tool surface (cinatra-ai
     expect(registered).toContain("wordpress_site_tool_call");
     expect(registered).toContain("wordpress_site_tools_list");
 
-    // The dispatcher relay is excluded from the MCP surface (cinatra#246,
-    // permanently — not just until S7).
     expect(registered).not.toContain("wordpress_content_editor_run");
 
     // All 12 old facade tools are gone — the 10 always-dead entries plus the

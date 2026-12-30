@@ -19,11 +19,6 @@ import {
 // directly through the two generic primitives below (`wordpress_site_tool_call`
 // / `wordpress_site_tools_list`), which have been registered — dark — since S2.
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
-  // `wordpress_content_editor_run` is NOT registered here. cinatra-ai/cinatra
-  // #2022 S7 extracted it into its own relay-only module (`./relay`) — see
-  // the `registerWordPressPrimitives` loop below for why that keeps it off
-  // tools/list (cinatra#246).
-
   // cinatra#2017 S2 — governed connector-instance invoker (Plane C). Registered
   // + classified + wired; shipped DARK in S2 (delegated deny-by-default + no
   // agent-run allowlist kept them off every live model surface) — S7 cut over
@@ -70,6 +65,19 @@ const OUTWARD = { outward: {} };
 const NO_OUTWARD_TOOL_NAMES = new Set(["wordpress_site_tool_call", "wordpress_site_tools_list"]);
 const NO_OUTWARD = { outward: "none" as const };
 
+const READ_HINTS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: string } }> = {
+  wordpress_site_tools_list: { annotations: { title: "List WordPress tools", ...READ_HINTS } },
+  // The handler refuses every ability that is not a known read.
+  wordpress_site_tool_call: { annotations: { title: "Call a read-only WordPress tool", ...READ_HINTS } },
+};
+
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
 // a step only when its registration declares `passthroughStep`:
@@ -101,17 +109,6 @@ const CHAT_STEPS: Record<string, { chatStep: { label?: string; hidden?: boolean 
 
 export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
   const handlers = createWordPressPrimitiveHandlers();
-
-  // cinatra#246: the content-editor RELAY (`wordpress_content_editor_run`,
-  // `../mcp/relay.ts`) is a dispatch primitive (it sends an A2A task to the
-  // wordpress-content-editor agent), not a CMS read/write capability, and
-  // must NEVER be exposed as a model-visible MCP tool — when the leaf agent
-  // has the cinatra MCP server injected it would otherwise see the name in
-  // tools/list and call it, re-dispatching itself (observed: recursive
-  // mcp_call -> 504). It is deliberately never part of `handlers` above (S7
-  // extracted it into its own module precisely so this loop cannot
-  // accidentally register it); callers import `runContentEditorRelay`
-  // directly instead.
   for (const [name, handler] of Object.entries(handlers)) {
     const meta = TOOL_META[name] ?? { description: name, inputSchema: z.object({}).passthrough() };
     server.registerTool(
@@ -124,6 +121,7 @@ export function registerWordPressPrimitives(server: ExtensionMcpToolServer) {
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
         ...(CHAT_STEPS[name] ?? {}),
+        ...(READ_MARKS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({

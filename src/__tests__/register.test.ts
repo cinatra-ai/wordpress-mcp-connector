@@ -1,7 +1,7 @@
 // `register(ctx)` shape — the Stage 3 transport-DI inversion plus the
 // cinatra#172 Stage H3 extension: the connector binds its host deps slot
 // itself (always-bind since the post-cutover sweep, lazy per-call
-// host-service resolution) over mcp-pagination, content-editor-dispatch, the
+// host-service resolution) over mcp-pagination, the
 // EXTENDED `@cinatra-ai/host:wordpress-mcp` (connection/instance-admin reads)
 // and the NEW `@cinatra-ai/host:wordpress-content` (post/media CRUD).
 // Leaf-graph pin: the entry imports ONLY ./deps. Slot-timing coverage
@@ -537,8 +537,8 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       username: "wp-admin", password: "app-pass-1",
     }) {
       const store: Record<string, { instances: WordPressInstanceSettings[] }> = {};
-      const write = vi.fn((key: string, value: { instances: WordPressInstanceSettings[] }) => {
-        store[key] = value;
+      const update = vi.fn((key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+        store[key] = change({ ...store[key] }) as { instances: WordPressInstanceSettings[] };
       });
       const evict = vi.fn();
       const getNangoCredentials = vi.fn(async () => credentials);
@@ -553,9 +553,10 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       const { registerProvider, resolveProviders, getActor } = activateCapturing({
         "@cinatra-ai/host:connector-config": {
           read: (key: string, fallback: unknown) => store[key] ?? fallback,
-          write,
+          update,
         },
         "nango-system": {
+          providerConfigKeys: { wordpress: "cinatra-wordpress" },
           getNangoCredentials,
           getNangoConnection: async () => null,
         },
@@ -568,7 +569,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
           userId?: string;
         }): Promise<{ handled: boolean }>;
       };
-      return { provider, resolveProviders, store, write, evict, fetchMock, getNangoCredentials, settingsResponse, getActor };
+      return { provider, resolveProviders, store, update, evict, fetchMock, getNangoCredentials, settingsResponse, getActor };
     }
 
     it("registers the WordPress provider without resolving services at activation", () => {
@@ -578,10 +579,10 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     });
 
     it("handles user scope without accessing the site or changing shared state", async () => {
-      const { provider, write, getNangoCredentials, fetchMock, evict } = setup();
+      const { provider, update, getNangoCredentials, fetchMock, evict } = setup();
       await expect(provider.materialize({ ...input, scope: "user", userId: "user-1" }))
         .resolves.toEqual({ handled: true });
-      expect(write).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
       expect(getNangoCredentials).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(evict).not.toHaveBeenCalled();
@@ -687,7 +688,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     });
 
     it("saves the instance before evicting the trimmed site's caches", async () => {
-      const { provider, store, write, evict } = setup();
+      const { provider, store, update, evict } = setup();
       await expect(provider.materialize(input)).resolves.toEqual({ handled: true });
       expect(store.wordpress.instances).toMatchObject([{
         siteUrl: "https://site.example",
@@ -697,7 +698,7 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
       }]);
       expect(evict).toHaveBeenCalledTimes(1);
       expect(evict).toHaveBeenCalledWith("https://site.example");
-      expect(write.mock.invocationCallOrder[0]).toBeLessThan(evict.mock.invocationCallOrder[0]);
+      expect(update.mock.invocationCallOrder.at(-1)).toBeLessThan(evict.mock.invocationCallOrder[0]);
     });
 
     it("ignores other connectors without resolving services or sending requests", async () => {
@@ -708,18 +709,18 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     });
 
     it("rejects a blank site address without writing or evicting", async () => {
-      const { provider, write, evict } = setup();
+      const { provider, update, evict } = setup();
       await expect(provider.materialize({ ...input, siteUrl: "   " })).rejects.toThrow(
         new Error("Enter the WordPress site domain before connecting with Nango."),
       );
-      expect(write).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
       expect(evict).not.toHaveBeenCalled();
     });
 
     it("propagates a failed credential lookup without writing or evicting", async () => {
-      const { provider, write, evict } = setup(null);
+      const { provider, store, evict } = setup(null);
       await expect(provider.materialize(input)).rejects.toThrow("Unable to load the WordPress credentials from Nango.");
-      expect(write).not.toHaveBeenCalled();
+      expect(store).toEqual({});
       expect(evict).not.toHaveBeenCalled();
     });
 
@@ -748,6 +749,32 @@ describe("register(ctx) — relocated WordPress client provider-flip (cinatra#97
     });
     const admin = registeredImpl(registerProvider, "@cinatra-ai/host:wordpress-mcp");
     expect((admin.getAPIStatus as () => { status: string })().status).toBe("not_connected");
+  });
+
+  it("offers only its logging setting to the Telemetry page: a save is read back and keeps the sites", async () => {
+    const store: Record<string, unknown> = { wordpress: { instances: [{ id: "site-1", name: "Site", siteUrl: "https://site.example", username: "ada" }] } };
+    const { registerProvider } = activateCapturing({
+      "@cinatra-ai/host:connector-config": {
+        read: <T,>(id: string, fallback: T): T => (store[id] as T) ?? fallback,
+        update: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+          store[id] = change({ ...(store[id] as Record<string, unknown>) });
+        },
+      },
+    });
+    const impl = registeredImpl(registerProvider, "llm-provider-surface") as {
+      getLoggingSettings: () => { enabled: boolean };
+      saveLoggingSettings: (enabled: boolean) => Promise<void>;
+    };
+    // Nothing of a model provider: no models, no connection, no key.
+    expect(impl).toEqual({ providerId: "wordpress", getLoggingSettings: expect.any(Function), saveLoggingSettings: expect.any(Function) });
+
+    // On while nothing is stored.
+    expect(impl.getLoggingSettings().enabled).toBe(true);
+    for (const enabled of [false, true]) {
+      await impl.saveLoggingSettings(enabled);
+      expect(impl.getLoggingSettings().enabled).toBe(enabled);
+      expect(store.wordpress).toMatchObject({ loggingEnabled: enabled, instances: [{ id: "site-1" }] });
+    }
   });
 
   it("the deps slot PREFERS the host-published provider over the connector's own same-id registration (no self-shadow)", () => {

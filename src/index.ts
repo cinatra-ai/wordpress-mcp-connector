@@ -7,13 +7,11 @@ export { createWordPressPrimitiveHandlers } from "./mcp/handlers";
 // cinatra-ai/cinatra#2022 S7 — the content-editor RELAY (cinatra#246: a
 // dispatch primitive, deliberately never a model-visible MCP tool) lives in
 // its own module, separate from `createWordPressPrimitiveHandlers()`.
-export { runContentEditorRelay, contentEditorRunSchema } from "./mcp/relay";
-export { createWordPressWidgetChatTool, type WordPressWidgetContext } from "./widget-chat-tool";
 
 
 // DI host-coupling escape.
 export { registerWordPressConnector } from "./deps";
-export type { WordPressConnectorDeps, DispatchContentEditorInput } from "./deps";
+export type { WordPressConnectorDeps } from "./deps";
 
 // The connector's manage-gated instance-delete "use server" action, re-exported
 // so the legacy host page (`src/app/connectors/wordpress/page.tsx`) imports it

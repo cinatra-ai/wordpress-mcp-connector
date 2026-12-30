@@ -7,7 +7,7 @@
 //   - BOTH halves (connector metadata + Nango) verified after a rotate
 //   - URL-keyed probe cache invalidated only on a verified rotate
 //   - resilient first wire (#260 Step 7): validation throw → unvalidated
-//     complete persist, same up-front id, widget config still pushable
+//     complete persist, widget config still pushable
 //
 // SECRET BOUNDARY: assertions only ever check statuses/booleans/equality —
 // never log a credential.
@@ -328,6 +328,43 @@ describe("ensureWordPressAppPasswordReconciled", () => {
     expect(t.devInvalidateProbeCache).toHaveBeenCalledWith(wpInput.siteUrl);
   });
 
+  describe.each([
+    ["nothing is resolved", null, "local-pw", "local-pw"],
+    ["the stored password is a newer one", { username: "admin", password: "stale-pw" }, "local-pw", "local-pw"],
+    ["a new password is made", { username: "admin", password: "stale-pw" }, "stale-pw", FRESH_APP_PW],
+  ])("the check after the save, when %s", (_when, before, localPw, sent) => {
+    it.each([
+      [{ providerConfigKey: "another-provider", connectionId: "newer" }, "another-provider/newer"],
+      [{ connectionId: "newer" }, "cinatra-wordpress/newer"],
+      [{ providerConfigKey: "another-provider" }, "another-provider/wp-1"],
+      [{}, "cinatra-wordpress/wp-1"],
+    ])("asks the connection in the answer %j, and what it knew for a part that is not in it", async (answer, asked) => {
+      for (const lands of [true, false]) {
+        const t = makeDeps();
+        const held: Record<string, unknown> = { "cinatra-wordpress/wp-1": before };
+        t.getNangoCredentials.mockImplementation(async (provider: string, connection: string) => held[`${provider}/${connection}`] ?? null);
+        t.readInstanceById.mockReturnValue({ id: "wp-1", username: "admin", applicationPassword: localPw } as never);
+        t.docker.mockReturnValue({ code: 0, out: FRESH_APP_PW });
+        stubFetchStatus(401);
+        t.devSaveInstance.mockImplementation(async () => {
+          // The connection that has to be asked has the login only when it landed. The others say the opposite.
+          for (const provider of ["cinatra-wordpress", "another-provider", "third-provider"])
+            for (const connection of ["wp-1", "newer", "third"]) held[`${provider}/${connection}`] = { username: "admin", password: lands ? "other-pw" : sent };
+          held[asked] = { username: "admin", password: lands ? sent : "other-pw" };
+          // What is stored by then is another connection again. It is not the one that the save used.
+          t.readInstanceById.mockReturnValue({ id: "wp-1", providerConfigKey: "third-provider", connectionId: "third" } as never);
+          return { id: "wp-1", ...answer };
+        });
+
+        const r = await ensureWordPressAppPasswordReconciled(t.deps, wpInput);
+
+        expect(r.working).toBe(lands);
+        expect(t.devSaveInstance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "wp-1", applicationPassword: sent }));
+        expect(t.devInvalidateProbeCache).toHaveBeenCalledTimes(lands ? 1 : 0);
+      }
+    });
+  });
+
   it("a FAILED mint (wp-cli Error) never overwrites — no re-save", async () => {
     const t = makeDeps();
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: "stale-pw" });
@@ -369,7 +406,7 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
   it("HAPPY PATH: validated save + Nango both-halves in sync → working, no fallback", async () => {
     const t = makeDeps();
     t.docker.mockReturnValueOnce({ code: 0, out: `${FIRST_WIRE_PW}\n` }); // mint
-    t.devSaveInstance.mockResolvedValueOnce({ id: "validated-1", connectionId: "validated-1" });
+    t.devSaveInstance.mockResolvedValueOnce({ id: "validated-1", connectionId: "connection-1", providerConfigKey: "another-provider" } as never);
     // post-save both-halves readback resolves to the minted credential
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: FIRST_WIRE_PW });
 
@@ -380,10 +417,10 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     expect(r.instanceId).toBe("validated-1");
     expect(r.reconcile).toMatchObject({ working: true, rotated: false });
     expect(r.reconcile.note).toMatch(/first-wire minted \+ nango-synced/);
+    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("another-provider", "connection-1", { forceRefresh: true });
     // A validated first attempt does NOT re-invalidate the probe cache (no retry).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(1);
     expect(t.devInvalidateProbeCache).not.toHaveBeenCalled();
-    // devSaveInstance is called with the up-front generated id (a uuid).
     expect(t.devSaveInstance).toHaveBeenCalledWith(
       expect.objectContaining({
         siteUrl: "http://localhost:8080",
@@ -391,6 +428,8 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
+    // The save adds the site, so it names no id.
+    expect(t.devSaveInstance.mock.calls[0][0]).not.toHaveProperty("id");
     expect(t.devPersistLocalInstanceUnvalidated).not.toHaveBeenCalled();
   });
 
@@ -414,12 +453,12 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     // Exactly two validated-save attempts, and NO re-mint (docker exec once).
     expect(t.devSaveInstance).toHaveBeenCalledTimes(2);
     expect(t.docker).toHaveBeenCalledTimes(1);
-    // Both attempts used the SAME minted password + SAME up-front id.
+    // Both attempts used the SAME minted password, and neither names an id: the site is not stored yet.
     const firstPw = t.devSaveInstance.mock.calls[0][0].applicationPassword;
     const secondPw = t.devSaveInstance.mock.calls[1][0].applicationPassword;
     expect(firstPw).toBe(FIRST_WIRE_PW);
     expect(secondPw).toBe(FIRST_WIRE_PW);
-    expect(t.devSaveInstance.mock.calls[1][0].id).toBe(t.devSaveInstance.mock.calls[0][0].id);
+    for (const [input] of t.devSaveInstance.mock.calls) expect(input).not.toHaveProperty("id");
     // The probe cache is evicted before the retry so no stale auth_error verdict.
     expect(t.devInvalidateProbeCache).toHaveBeenCalledWith("http://localhost:8080");
     // No fallback to the unvalidated persist.
@@ -432,7 +471,7 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
     t.devSaveInstance.mockRejectedValue(new Error("Unable to retrieve the WordPress site title."));
     t.devPersistLocalInstanceUnvalidated.mockResolvedValueOnce({
       id: "fallback-1",
-      connectionId: "fallback-1",
+      connectionId: "connection-1",
     });
     // post-persist both-halves readback resolves to the minted credential
     t.getNangoCredentials.mockResolvedValueOnce({ username: "admin", password: FIRST_WIRE_PW });
@@ -441,14 +480,16 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
 
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("expected ok");
-    // All attempts exhausted before the fallback.
+    // All attempts exhausted before the fallback, and none of them names an id.
     expect(t.devSaveInstance).toHaveBeenCalledTimes(3);
+    for (const [input] of t.devSaveInstance.mock.calls) expect(input).not.toHaveProperty("id");
     // The fallback's persisted id is the source of truth for the widget config.
     expect(r.instanceId).toBe("fallback-1");
     // Credential unconfirmed (validation never passed) but the instance is
     // persisted + Nango synced — so the widget config WILL be pushed.
     expect(r.reconcile).toMatchObject({ working: false, rotated: false });
-    expect(r.reconcile.note).toMatch(/instance persisted/);
+    expect(r.reconcile.note).toMatch(/instance persisted \+ nango-synced/);
+    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("cinatra-wordpress", "connection-1", { forceRefresh: true });
     // The unvalidated fallback received the SAME minted credential.
     expect(t.devPersistLocalInstanceUnvalidated).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -457,11 +498,26 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
-    // The validated save and the fallback must use the SAME up-front id.
-    const savedId = t.devSaveInstance.mock.calls[0][0].id;
-    const fallbackId = t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id;
-    expect(savedId).toBeTruthy();
-    expect(fallbackId).toBe(savedId);
+    // It adds the site, so it names no id either; the answer has it.
+    expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0]).not.toHaveProperty("id");
+  });
+
+  it.each([true, false])("after the save without a check, asks the provider and the connection in its answer (login there: %s)", async (lands) => {
+    const t = makeDeps();
+    t.docker.mockReturnValueOnce({ code: 0, out: FIRST_WIRE_PW });
+    t.devSaveInstance.mockRejectedValue(new Error("Unable to retrieve the WordPress site title."));
+    t.devPersistLocalInstanceUnvalidated.mockResolvedValueOnce({ id: "stored-1", providerConfigKey: "another-provider", connectionId: "connection-1" } as never);
+    t.getNangoCredentials.mockImplementation(async (provider: string, connection: string) => {
+      const asked = provider === "another-provider" && connection === "connection-1";
+      return { username: "admin", password: asked === lands ? FIRST_WIRE_PW : "other-pw" };
+    });
+
+    const r = await firstWireWordPressInstance(t.deps, FAST_RETRY);
+
+    expect(r).toMatchObject({ ok: true, instanceId: "stored-1" });
+    if (!r.ok) throw new Error("expected ok");
+    expect(r.reconcile.note).toMatch(lands ? /instance persisted \+ nango-synced/ : /nango sync unconfirmed/);
+    expect(t.getNangoCredentials).toHaveBeenCalledExactlyOnceWith("another-provider", "connection-1", { forceRefresh: true });
   });
 
   it("SECRET BOUNDARY: a save throw whose message embeds the app-password never leaks into the surfaced note", async () => {
