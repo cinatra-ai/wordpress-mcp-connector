@@ -423,8 +423,8 @@ describe("firstWireWordPressInstance — resilient first wire", () => {
         applicationPassword: FIRST_WIRE_PW,
       }),
     );
-    // It stores the site without the validated save, so it brings an id of its own.
-    expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0].id).toMatch(/\S/);
+    // It adds the site, so it names no id either; the answer has it.
+    expect(t.devPersistLocalInstanceUnvalidated.mock.calls[0][0]).not.toHaveProperty("id");
   });
 
   it.each([true, false])("after the save without a check, asks the provider and the connection in its answer (login there: %s)", async (lands) => {
