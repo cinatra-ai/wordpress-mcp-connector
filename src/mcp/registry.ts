@@ -36,7 +36,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   "wordpress_site_tools_list": {
     description:
-      "List the tools available on a connected WordPress site's own MCP catalog — each with its input schema, annotations, derived class, and policy status — through the governed connector-instance invoker. instanceId is required only when your session is not pinned to a single site; pass cursor to page through large catalogs.",
+      "List the tools available on a connected WordPress site's own MCP catalog — each with its input schema, annotations, derived class, and policy status — through the governed connector-instance invoker. instanceId is required only when your session is not pinned to a single site; pass cursor to page through large catalogs. With an instanceId the answer also carries site: the name and the address this connector stores for it.",
     inputSchema: siteToolsListSchema,
   },
 };
@@ -89,9 +89,13 @@ const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: str
 //     into an ordinary write would run. The declaration is added only after the
 //     host refuses, in the same resolution that executes the call, an entry
 //     that is not read-class (see AGENTS.md).
+// The list tool declares "read" (cinatra#7136): it can reach no ability of the
+// site, only the catalog and the stored name and address of the site. A host
+// that gives a flow step's call no connector instance refuses the listing.
 // Spread from a constant, like `outward`, so an SDK config type without the
 // field accepts it. A host that does not read the field ignores it.
-const PASSTHROUGH_STEPS: Record<string, { passthroughStep: "publishing" }> = {
+const PASSTHROUGH_STEPS: Record<string, { passthroughStep: "publishing" | "read" }> = {
+  wordpress_site_tools_list: { passthroughStep: "read" },
   wordpress_site_tool_write: { passthroughStep: "publishing" },
 };
 

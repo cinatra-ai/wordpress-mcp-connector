@@ -50,6 +50,7 @@ function registerInvokerDeps(overrides: Partial<WordPressConnectorDeps> = {}) {
   registerWordPressConnector({
     invokeSiteTool: invokeSiteToolMock,
     listSiteTools: listSiteToolsMock,
+    listMcpInstances: () => [],
     ...overrides,
   } as WordPressConnectorDeps);
 }
@@ -215,6 +216,56 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
     expect(listSiteToolsMock).toHaveBeenCalledWith({ instanceId: "wp-1", cursor: "c-1" });
     const forwarded = listSiteToolsMock.mock.calls[0][0] as Record<string, unknown>;
     expect(forwarded).not.toHaveProperty("serverId");
+  });
+
+  describe("the site of the listing (cinatra#7136)", () => {
+    const stored = (over: Record<string, unknown> = {}) => ({
+      id: "wp-1", name: "Corporate blog", siteUrl: "https://blog.example.com", username: "editor",
+      applicationPassword: "stored-secret", connectionId: "conn-1", ...over,
+    });
+    const withSites = (...rows: unknown[]) =>
+      registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
+
+    it("adds the stored name and address of the named site, and nothing else of its record", async () => {
+      withSites(stored({ id: "wp-2", name: "Other site", siteUrl: "https://other.example.com" }), stored());
+      expect(await call({ instanceId: "wp-1" })).toEqual({
+        tools: [], catalogRevision: "rev-1",
+        site: { name: "Corporate blog", siteUrl: "https://blog.example.com" },
+      });
+    });
+
+    it("keeps a path of the address and leaves a login in it out", async () => {
+      withSites(stored({ siteUrl: "https://editor:hunter2@example.com/blog" }));
+      const result = (await call({ instanceId: "wp-1" })) as { site?: unknown };
+      expect(result.site).toEqual({ name: "Corporate blog", siteUrl: "https://example.com/blog" });
+      expect(JSON.stringify(result)).not.toContain("hunter2");
+    });
+
+    it("leaves a login out of a name that is the address", async () => {
+      withSites(stored({ name: "http://editor:hunter2@localhost:8080", siteUrl: "http://editor:hunter2@localhost:8080" }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
+        name: "http://localhost:8080", siteUrl: "http://localhost:8080",
+      });
+    });
+
+    it.each(["not an address", "javascript:alert(1)"])("reads %s as no address", async (siteUrl) => {
+      withSites(stored({ siteUrl }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ name: "Corporate blog", siteUrl: "" });
+    });
+
+    it("names no site when the host refuses the listing: the stored sites are not even read", async () => {
+      const listMcpInstances = vi.fn(() => [stored()]);
+      registerInvokerDeps({ listMcpInstances } as unknown as Partial<WordPressConnectorDeps>);
+      listSiteToolsMock.mockRejectedValueOnce(new Error("not authorized"));
+      await expect(call({ instanceId: "wp-1" })).rejects.toThrow("not authorized");
+      expect(listMcpInstances).not.toHaveBeenCalled();
+    });
+
+    it("names no site when the call names none, or when none is stored under the id", async () => {
+      withSites(stored());
+      expect(await call({})).not.toHaveProperty("site");
+      expect(await call({ instanceId: "wp-9" })).not.toHaveProperty("site");
+    });
   });
 
   it("STRIPS an injected connectorKey / kind (M6)", async () => {

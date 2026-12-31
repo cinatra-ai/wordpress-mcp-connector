@@ -481,6 +481,28 @@ async function callGuardedRead(input: SiteToolCallInput, row: SiteToolRow): Prom
   }
 }
 
+// cinatra#7136: the site a listing belongs to, as the connector stores it: the
+// name the person gave it and its address, so a flow step can record where a
+// post went. A login inside the address never leaves here, also not in a name
+// that is an address (a site saved without a name is named by its address). An
+// address that is no http or https address reads as "".
+function siteOf(instanceId: string): { name: string; siteUrl: string } | undefined {
+  const instance = listInstancesSorted().find((i) => i.id === instanceId);
+  if (!instance) return undefined;
+  let siteUrl = "";
+  try {
+    const url = new URL(instance.siteUrl);
+    if (url.protocol === "https:" || url.protocol === "http:") {
+      url.username = "";
+      url.password = "";
+      siteUrl = url.href.replace(/\/$/, "");
+    }
+  } catch {
+    // Not an address: "" says so.
+  }
+  return { name: instance.name.replace(/\/\/[^/\s]*@/g, "//"), siteUrl };
+}
+
 export function createWordPressPrimitiveHandlers() {
   return {
     // cinatra#2017 S2 — governed connector-instance invoker (Plane C). Thin:
@@ -525,11 +547,16 @@ export function createWordPressPrimitiveHandlers() {
       // The host governed list surface runs the pin + live per-instance USE
       // authority gate BEFORE any catalog read (B2) — an unauthorized list is a
       // typed error, never a catalog.
-      return list({
+      const page = await list({
         ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
         ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       });
+      // Read only now: the host has just allowed this caller to use exactly this
+      // site. Without an instanceId the connector does not know which site the
+      // session is pinned to, so it names none.
+      const site = input.instanceId !== undefined ? siteOf(input.instanceId) : undefined;
+      return site ? { ...page, site } : page;
     },
   } as const;
 }
