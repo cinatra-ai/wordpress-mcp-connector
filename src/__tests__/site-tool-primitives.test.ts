@@ -229,14 +229,46 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
     const PASSWORD = "made-up";
     const rawLogin = (address: string, password = PASSWORD, user = "editor") =>
       address.replace("://", () => ["://", user, ":", password, "@"].join(""));
-    const RAW_PASSWORDS: Array<[string, string]> = [
-      ["a blank", "made up"],
-      ["a tab", "made\tup"],
-      ["a line break", "made\nup"],
-      ["encoded characters", "made%20up%40%2F"],
-      ["unencoded characters", "m\u00e4de<up>|^"],
-      ["several at-signs", "made@up@"],
-      ["a colon", "made:up"],
+    // A stored value with a login, and what comes back for it, as the name and
+    // as the address alike.
+    const ADDRESS = "https://example.com/blog";
+    const second = rawLogin("https://example.org");
+    const encoded = (text: string, times: number): string => (times === 0 ? text : encoded(encodeURIComponent(text), times - 1));
+    const LOGINS: Array<[string, string, string]> = [
+      ["in the authority", rawLogin(ADDRESS), ADDRESS],
+      ["in the authority, with a user alone", rawLogin(ADDRESS).replace(`:${PASSWORD}`, ""), ADDRESS],
+      ["in the authority, before a port", rawLogin("http://localhost:8080/blog"), "http://localhost:8080/blog"],
+      ["with a blank", rawLogin(ADDRESS, "made up"), ADDRESS],
+      ["with a tab", rawLogin(ADDRESS, "made\tup"), ADDRESS],
+      ["with a line break", rawLogin(ADDRESS, "made\nup"), ADDRESS],
+      ["with encoded characters", rawLogin(ADDRESS, "made%20up%40%2F"), ADDRESS],
+      ["with unencoded characters", rawLogin(ADDRESS, "m\u00e4de<up>|^"), ADDRESS],
+      ["with several at-signs", rawLogin(ADDRESS, "made@up@"), ADDRESS],
+      ["with a colon", rawLogin(ADDRESS, "made:up"), ADDRESS],
+      ["in the path", `${ADDRESS}/${second}`, ""],
+      ["in the path, behind a login in the authority", `${rawLogin(ADDRESS)}/${second}`, ""],
+      ["in the query", `${ADDRESS}?next=${second}`, ""],
+      ["in the fragment", `${ADDRESS}#${second}`, ""],
+      ["in the path, encoded once", `${ADDRESS}/${encoded(second, 1)}`, ""],
+      ["in the path, encoded twice", `${ADDRESS}/${encoded(second, 2)}`, ""],
+      ["in the path, encoded three times", `${ADDRESS}/${encoded(second, 3)}`, ""],
+      ["in the path, with every character of the at-sign's code encoded", `${ADDRESS}/editor:${PASSWORD}%25%34%30example.org`, ""],
+      ["in the path, with a tab inside the at-sign's code", `${ADDRESS}/editor:${PASSWORD}%4\t0example.org`, ""],
+      ["in the path, with a wide at-sign", `${ADDRESS}/editor:${PASSWORD}\uff20example.org`, ""],
+      ["in the query, encoded once", `${ADDRESS}?next=${encoded(second, 1)}`, ""],
+      ["in the fragment, encoded twice", `${ADDRESS}#${encoded(second, 2)}`, ""],
+      ["with an encoded at-sign in the authority", rawLogin(ADDRESS).replace(/@/g, "%40"), ""],
+      ["with a twice encoded at-sign in the authority", rawLogin(ADDRESS).replace(/@/g, "%2540"), ""],
+      ["with a password of digits and a slash", rawLogin(ADDRESS, "12/ab"), ""],
+      ["with a password of digits and a backslash", rawLogin(ADDRESS, "12\\ab"), ""],
+      ["with a password of digits and a question mark", rawLogin(ADDRESS, "12?ab"), ""],
+      ["with a password of digits and a number sign", rawLogin(ADDRESS, "12#ab"), ""],
+      ["without a scheme", rawLogin(ADDRESS).slice("https://".length), ""],
+      ["without a scheme, with a user alone", "editor@example.com", ""],
+      ["without a scheme, with a blank", rawLogin(ADDRESS, "made up").slice("https://".length), ""],
+      ["with a scheme that is not http", rawLogin("ftp://example.com"), ""],
+      ["in an address that does not parse", rawLogin("https://not a host"), ""],
+      ["inside a longer text", `My blog ${second}`, ""],
     ];
     const withSites = (...rows: unknown[]) =>
       registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
@@ -256,47 +288,41 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
       expect(JSON.stringify(result)).not.toContain(PASSWORD);
     });
 
-    it.each(RAW_PASSWORDS)("leaves a login with %s out of the address and of a name that is the address", async (_label, password) => {
-      const raw = rawLogin("http://localhost:8080/blog", password);
-      expect(raw).toContain(password);
-      withSites(stored({ name: raw, siteUrl: raw }));
-      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
-        name: "http://localhost:8080/blog", siteUrl: "http://localhost:8080/blog",
+    it.each(LOGINS)("returns no part of a login %s, as the name and as the address", async (_label, raw, returned) => {
+      withSites(stored({ name: raw }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site, "as the name").toEqual({
+        name: returned, siteUrl: "https://blog.example.com",
+      });
+      withSites(stored({ siteUrl: raw }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site, "as the address").toEqual({
+        name: "Corporate blog", siteUrl: returned,
       });
     });
 
-    it.each([
-      ["without a scheme", rawLogin("://example.com").slice(3)],
-      ["without a scheme and with a blank", rawLogin("://example.com", "made up").slice(3)],
-      ["with a scheme that is not http", rawLogin("ftp://example.com")],
-      ["that does not parse", rawLogin("https://not a host")],
-      ["inside a longer text", `My blog ${rawLogin("https://example.com")}`],
-      ["that the parser reads as a host and a port", rawLogin("https://example.com", "12#ab")],
-      ["with an encoded at-sign only", rawLogin("https://example.com").replace(/@/g, "%40")],
-      ["in the path of another address", `https://example.org/${rawLogin("https://example.com")}`],
-    ])("leaves a name out that holds a login %s", async (_label, name) => {
-      expect(name).toMatch(/@|%40/);
-      withSites(stored({ name }));
-      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
-        name: "", siteUrl: "https://blog.example.com",
-      });
+    it("returns no name that is encoded too many times to be read, and answers at once", async () => {
+      withSites(stored({ name: `%${"25".repeat(100_000)}` }));
+      const started = performance.now();
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ name: "", siteUrl: "https://blog.example.com" });
+      expect(performance.now() - started).toBeLessThan(2_000);
     });
 
-    it("drops a query of the address, where a login could stand too", async () => {
-      const raw = `https://example.com/blog?next=${rawLogin("https://example.org")}`;
-      withSites(stored({ name: raw, siteUrl: raw }));
-      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
-        name: "", siteUrl: "https://example.com/blog",
-      });
+    it("drops a query and a fragment of the address", async () => {
+      withSites(stored({ siteUrl: "https://example.com/blog?lang=en#top" }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toMatchObject({ siteUrl: "https://example.com/blog" });
     });
 
-    it.each(["News: the blog", "Caf\u00e9 @ Berlin", "Notes / drafts", "https://example.com/"])(
+    it.each(["News: the blog", "Notes / drafts", "100% Caf\u00e9 %zz", "https://example.com/"])(
       "returns the name %s as it is stored",
       async (name) => {
         withSites(stored({ name }));
         expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toMatchObject({ name });
       },
     );
+
+    it("returns no title with an at-sign: it cannot be told from a login", async () => {
+      withSites(stored({ name: "Caf\u00e9 @ Berlin" }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ name: "", siteUrl: "https://blog.example.com" });
+    });
 
     it.each(["not an address", "javascript:alert(1)"])("reads %s as no address", async (siteUrl) => {
       withSites(stored({ siteUrl }));
