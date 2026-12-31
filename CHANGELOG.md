@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Added: `wordpress_site_tools_list` called with an `instanceId` also returns the scheme, host and port of that site, and the tool is declared as a read for a flow step without a model. A host that gives such a call no connector instance refuses it.
+- Added: `wordpress_site_tools_list` called with an `instanceId` also returns the scheme, host and port of that site, unless its record changed during the call or holds no http or https address, and the tool is declared as a read for a flow step without a model. A host that gives such a call no connector instance refuses it.
 
 - Fixed: removing a site works on the sites as they are stored at that moment and keeps the rest of the row. A connection that another site has stays.
 

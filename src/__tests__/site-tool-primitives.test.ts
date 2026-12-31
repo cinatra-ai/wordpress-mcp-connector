@@ -221,7 +221,8 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
   describe("the site of the listing (cinatra#7136)", () => {
     const stored = (over: Record<string, unknown> = {}) => ({
       id: "wp-1", name: "Corporate blog", siteUrl: "https://blog.example.com", username: "account",
-      applicationPassword: "stored-secret", connectionId: "conn-1", ...over,
+      applicationPassword: "stored-secret", connectionId: "conn-1", orgId: "org-1",
+      updatedAt: "2026-01-01T00:00:00.000Z", ...over,
     });
     const withSites = (...rows: unknown[]) =>
       registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
@@ -300,12 +301,62 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
       expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ siteUrl: "https://blog.example.com" });
     });
 
-    it("names no site when the host refuses the listing: the stored sites are not even read", async () => {
-      const listMcpInstances = vi.fn(() => [stored()]);
-      registerInvokerDeps({ listMcpInstances } as unknown as Partial<WordPressConnectorDeps>);
+    it("passes on the refusal of the host, with nothing of the stored site", async () => {
+      withSites(stored());
       listSiteToolsMock.mockRejectedValueOnce(new Error("not authorized"));
-      await expect(call({ instanceId: "wp-1" })).rejects.toThrow("not authorized");
-      expect(listMcpInstances).not.toHaveBeenCalled();
+      await expect(call({ instanceId: "wp-1" })).rejects.toThrow(/^not authorized$/);
+    });
+
+    // The host judges the caller on the record that is stored when it reads it.
+    // Each case changes the stored records at one moment of a listing that the
+    // host allows, before or after it judged. The host here allows only what
+    // `judged` holds, so an answer may name only that site.
+    const OTHER = { siteUrl: "https://replacement.example.com", orgId: "org-2", updatedAt: "2026-01-02T00:00:00.000Z" };
+    const CHANGES: Array<[string, unknown[]]> = [
+      ["another site is saved under the id", [stored(OTHER)]],
+      ["another site is saved under the id in the same moment", [stored({ ...OTHER, updatedAt: stored().updatedAt })]],
+      ["the site moves to another organization", [stored({ orgId: "org-2" })]],
+      ["the site is saved again as it was", [stored({ updatedAt: OTHER.updatedAt })]],
+      ["the site is removed", []],
+      ["a second site has the same id", [stored(), stored(OTHER)]],
+    ];
+    const listingWith = async (moment: "before" | "after", from: unknown[], to: unknown[]) => {
+      let rows = from;
+      registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
+      let judged: unknown[] = [];
+      listSiteToolsMock.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        if (moment === "before") rows = to;
+        judged = rows;
+        await Promise.resolve();
+        if (moment === "after") rows = to;
+        return { tools: [], catalogRevision: "rev-1" };
+      });
+      const result = await call({ instanceId: "wp-1" });
+      return { result, judged };
+    };
+
+    it.each(CHANGES.flatMap(([label, to]) => [["before", label, to], ["after", label, to]] as const))(
+      "names no site when, %s the host judged the caller, %s",
+      async (moment, _label, to) => {
+        const { result, judged } = await listingWith(moment, [stored()], [...to]);
+        expect(judged).toEqual(moment === "before" ? to : [stored()]);
+        expect(result).toEqual({ tools: [], catalogRevision: "rev-1" });
+      },
+    );
+
+    it("names no site when a site was first stored under the id during the listing", async () => {
+      expect((await listingWith("after", [], [stored()])).result).not.toHaveProperty("site");
+    });
+
+    it("names the site when only another site changed during the listing", async () => {
+      const { result } = await listingWith("after", [stored()], [stored({ ...OTHER, id: "wp-2" }), stored()]);
+      expect(result).toHaveProperty("site", { siteUrl: "https://blog.example.com" });
+    });
+
+    it("names no site for a record without the time of its last save", async () => {
+      withSites(stored({ updatedAt: undefined }));
+      expect(await call({ instanceId: "wp-1" })).not.toHaveProperty("site");
     });
 
     it("names no site when the call names none, or when none is stored under the id", async () => {

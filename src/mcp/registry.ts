@@ -36,7 +36,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   "wordpress_site_tools_list": {
     description:
-      "List the tools available on a connected WordPress site's own MCP catalog — each with its input schema, annotations, derived class, and policy status — through the governed connector-instance invoker. instanceId is required only when your session is not pinned to a single site; pass cursor to page through large catalogs. With an instanceId the answer also carries site.siteUrl: the scheme, host and port of the address this connector stores for the site.",
+      "List the tools available on a connected WordPress site's own MCP catalog — each with its input schema, annotations, derived class, and policy status — through the governed connector-instance invoker. instanceId is required only when your session is not pinned to a single site; pass cursor to page through large catalogs. With an instanceId the answer also carries site.siteUrl: the scheme, host and port of the address this connector stores for the site, unless its record changed during the call or holds no http or https address.",
     inputSchema: siteToolsListSchema,
   },
 };

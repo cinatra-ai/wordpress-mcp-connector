@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { ExtensionPrimitiveRequest, SiteToolRow } from "@cinatra-ai/sdk-extensions";
 // cinatra-ai/cinatra#2022 S7 (PR-θ): the 12 old per-operation `wordpress_*`
@@ -27,6 +28,7 @@ import {
   SITE_TOOL_GUARDED_UNSUPPORTED_REFUSAL,
   type GuardedSiteToolCallInput,
   type WordPressConnectorDeps,
+  type WordPressMcpInstance,
 } from "../deps";
 
 // Per-user / per-connector-instance WRITE-authority gate (cinatra#409).
@@ -481,17 +483,25 @@ async function callGuardedRead(input: SiteToolCallInput, row: SiteToolRow): Prom
   }
 }
 
-// cinatra#7136: the site a listing belongs to, so a flow step can record where
-// a post went: the scheme, the host and the port of the stored address, each as
-// the URL parser reads it. The parser keeps a login, a path, a query and a
-// fragment in fields of their own, and none of these is read here. The host is
-// what the parser takes for one; a save has called the site at that host before
-// it stores the address, except for a local one. An address that the parser
-// refuses, or that is not http or https, names no site.
-function siteOf(instanceId: string): { siteUrl: string } | undefined {
-  const instance = listInstancesSorted().find((i) => i.id === instanceId);
-  if (!instance || !URL.canParse(instance.siteUrl)) return undefined;
-  const { protocol, hostname, port } = new URL(instance.siteUrl);
+// cinatra#7136: the one stored record of a site, whole, with the time of its
+// last save. An id that two records share gives none, and so does a record
+// without that time (the client fills in the time of the reading, so such a
+// record never equals itself): neither says which record the host judged.
+function storedRecordOf(instanceId: string): WordPressMcpInstance | undefined {
+  const records = listInstancesSorted().filter((i) => i.id === instanceId);
+  return records.length === 1 && records[0].updatedAt ? records[0] : undefined;
+}
+
+// The site of a stored record, so a flow step can record where a post went: the
+// scheme, the host and the port of the stored address, each as the URL parser
+// reads it. The parser keeps a login, a path, a query and a fragment in fields
+// of their own, and none of these is read here. The host is what the parser
+// takes for one; a save has called the site at that host before it stores the
+// address, except for a local one. An address that the parser refuses, or that
+// is not http or https, names no site.
+function siteOf(record: WordPressMcpInstance): { siteUrl: string } | undefined {
+  if (!URL.canParse(record.siteUrl)) return undefined;
+  const { protocol, hostname, port } = new URL(record.siteUrl);
   if (protocol !== "https:" && protocol !== "http:") return undefined;
   return { siteUrl: `${protocol}//${hostname}${port ? `:${port}` : ""}` };
 }
@@ -540,15 +550,19 @@ export function createWordPressPrimitiveHandlers() {
       // The host governed list surface runs the pin + live per-instance USE
       // authority gate BEFORE any catalog read (B2) — an unauthorized list is a
       // typed error, never a catalog.
+      // The host reads the stored record itself, to judge the caller and to reach
+      // the site, and does not hand it over. The record is taken before that and
+      // compared after it: only when it is the same one, with the same time of
+      // its last save, is it also the one the host judged, and only then does
+      // the answer name its site. Without an instanceId the connector does not
+      // know which site the session is pinned to, so it names none.
+      const record = input.instanceId !== undefined ? storedRecordOf(input.instanceId) : undefined;
       const page = await list({
         ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
         ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       });
-      // Read only now: the host has just allowed this caller to use exactly this
-      // site. Without an instanceId the connector does not know which site the
-      // session is pinned to, so it names none.
-      const site = input.instanceId !== undefined ? siteOf(input.instanceId) : undefined;
+      const site = record && isDeepStrictEqual(record, storedRecordOf(record.id)) ? siteOf(record) : undefined;
       return site ? { ...page, site } : page;
     },
   } as const;
