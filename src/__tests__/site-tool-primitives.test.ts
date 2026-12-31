@@ -50,6 +50,7 @@ function registerInvokerDeps(overrides: Partial<WordPressConnectorDeps> = {}) {
   registerWordPressConnector({
     invokeSiteTool: invokeSiteToolMock,
     listSiteTools: listSiteToolsMock,
+    listMcpInstances: () => [],
     ...overrides,
   } as WordPressConnectorDeps);
 }
@@ -215,6 +216,103 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
     expect(listSiteToolsMock).toHaveBeenCalledWith({ instanceId: "wp-1", cursor: "c-1" });
     const forwarded = listSiteToolsMock.mock.calls[0][0] as Record<string, unknown>;
     expect(forwarded).not.toHaveProperty("serverId");
+  });
+
+  describe("the site of the listing (cinatra#7136)", () => {
+    const stored = (over: Record<string, unknown> = {}) => ({
+      id: "wp-1", name: "Corporate blog", siteUrl: "https://blog.example.com", username: "account",
+      applicationPassword: "stored-secret", connectionId: "conn-1", ...over,
+    });
+    const withSites = (...rows: unknown[]) =>
+      registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
+
+    // Raw values, as a person may type them. A login is put together here from
+    // its parts, because a written-out one would read as a real one.
+    const USER = "editor";
+    const PASSWORD = "made-up";
+    const HOST = "site.example";
+    const SITE = `https://${HOST}`;
+    const login = (password = PASSWORD, at = "@") => [USER, ":", password, at].join("");
+    const encoded = (text: string, times: number): string => (times === 0 ? text : encoded(encodeURIComponent(text), times - 1));
+    const VALUES: Array<[string, string, string | undefined]> = [
+      ["a login", `https://${login()}${HOST}`, SITE],
+      ["a login before a port", `http://${login()}localhost:8080`, "http://localhost:8080"],
+      ["a user alone", `https://${USER}@${HOST}`, SITE],
+      ["a password alone", `https://${login().slice(USER.length)}${HOST}`, SITE],
+      ["a login with a second at-sign", `https://${login(`${PASSWORD}@x`)}${HOST}`, SITE],
+      ["a login with two at-signs in a row", `https://${login()}@${HOST}`, SITE],
+      ["a login with a blank", `https://${login(`${PASSWORD} b`)}${HOST}`, SITE],
+      ["a login with a tab", `https://${login(`\t${PASSWORD}`)}${HOST}`, SITE],
+      ["a login with a line break behind it", `https://${login()}\n${HOST}`, SITE],
+      ["a login with a null character", `https://${login(`${PASSWORD}\0`)}${HOST}`, SITE],
+      ["a user with a control character", `https://${USER}\x01@${HOST}`, SITE],
+      ["a login behind backslashes", `https:\\\\${login()}${HOST}`, SITE],
+      ["a login behind one slash", `https:/${login()}${HOST}`, SITE],
+      ["a login behind no slash", `https:${login()}${HOST}`, SITE],
+      ["a login behind three slashes", `https:///${login()}${HOST}`, SITE],
+      ["a login in the path", `${SITE}/${login()}x`, SITE],
+      ["a login in the path, encoded once", `${SITE}/${encoded(login(), 1)}x`, SITE],
+      ["a login in the path, encoded twice", `${SITE}/${encoded(login(), 2)}x`, SITE],
+      ["a login in the path, with an encoded tab in the at-sign", `${SITE}/${login(PASSWORD, "%254%090")}x`, SITE],
+      ["a login in the query", `${SITE}?a=${login()}x`, SITE],
+      ["a login in the fragment", `${SITE}#${login()}x`, SITE],
+      ["a login before an international host", `https://${login()}b\u00fccher.example`, "https://xn--bcher-kva.example"],
+      ["a login before a short IPv4 address", `https://${login()}127.1`, "https://127.0.0.1"],
+      ["a login before an IPv6 address", `https://${login()}[::1]:8080`, "https://[::1]:8080"],
+      ["a path, a query and a fragment", `${SITE}/blog/?lang=en#top`, SITE],
+      ["the default port", `${SITE}:443`, SITE],
+      ["a login encoded once", `https://${encoded(login(), 1)}${HOST}`, undefined],
+      ["a login encoded twice", `https://${encoded(login(), 2)}${HOST}`, undefined],
+      ["a login encoded three times", `https://${encoded(login(), 3)}${HOST}`, undefined],
+      ["a login with an encoded at-sign", `https://${login(PASSWORD, "%40")}${HOST}`, undefined],
+      ["a user with an encoded at-sign", `https://${USER}%40${HOST}`, undefined],
+      ["a user with a twice encoded at-sign", `https://${USER}%2540${HOST}`, undefined],
+      ["a user with a wide at-sign", `https://${USER}\uff20${HOST}`, undefined],
+      ["a user with a small at-sign", `https://${USER}\ufe6b${HOST}`, undefined],
+      ["a user with a null character in place of the at-sign", `https://${USER}\0${HOST}`, undefined],
+      ["a user in the zone of an IPv6 address", `https://[::1%25${USER}]`, undefined],
+      ["a user in place of an IPv6 address", `https://[${USER}]`, undefined],
+      ["a login without a scheme", `${login()}${HOST}`, undefined],
+      ["a user without a scheme", `${USER}@${HOST}`, undefined],
+      ["a scheme that is not http", `ftp://${login()}${HOST}`, undefined],
+      ["a script", "javascript:alert(1)", undefined],
+      ["no address", "not an address", undefined],
+      ["nothing", "", undefined],
+    ];
+
+    it.each(VALUES)("gives scheme, host and port or no site for a stored address with %s", async (_label, siteUrl, expected) => {
+      withSites(stored({ siteUrl }));
+      const result = await call({ instanceId: "wp-1" });
+      expect(result).toEqual({ tools: [], catalogRevision: "rev-1", ...(expected ? { site: { siteUrl: expected } } : {}) });
+      expect(JSON.stringify(result)).not.toMatch(new RegExp(`${USER}|${PASSWORD}`));
+    });
+
+    it.each([
+      ["https://first/second", "https://first"],
+      ["https://first:12/second", "https://first:12"],
+    ])("gives the host and the port that the parser reads in %s", async (siteUrl, expected) => {
+      withSites(stored({ siteUrl }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ siteUrl: expected });
+    });
+
+    it("gives the site that the call names, and nothing else of its record", async () => {
+      withSites(stored({ id: "wp-2", siteUrl: "https://other.example.com" }), stored());
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({ siteUrl: "https://blog.example.com" });
+    });
+
+    it("names no site when the host refuses the listing: the stored sites are not even read", async () => {
+      const listMcpInstances = vi.fn(() => [stored()]);
+      registerInvokerDeps({ listMcpInstances } as unknown as Partial<WordPressConnectorDeps>);
+      listSiteToolsMock.mockRejectedValueOnce(new Error("not authorized"));
+      await expect(call({ instanceId: "wp-1" })).rejects.toThrow("not authorized");
+      expect(listMcpInstances).not.toHaveBeenCalled();
+    });
+
+    it("names no site when the call names none, or when none is stored under the id", async () => {
+      withSites(stored());
+      expect(await call({})).not.toHaveProperty("site");
+      expect(await call({ instanceId: "wp-9" })).not.toHaveProperty("site");
+    });
   });
 
   it("STRIPS an injected connectorKey / kind (M6)", async () => {

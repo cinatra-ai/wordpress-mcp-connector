@@ -5,7 +5,9 @@
 //     publishing step whose card a person released) and keeps `outward: {}`;
 //   - `wordpress_site_tool_call` declares no `passthroughStep` yet: a "read"
 //     declaration waits until the host enforces the read class at execution.
-//     It states `outward: "none"` (cinatra#4515).
+//     It states `outward: "none"` (cinatra#4515);
+//   - `wordpress_site_tools_list` declares "read" (cinatra#7136): it can reach
+//     no ability of the site.
 // A flow template renders its arguments as text, so both tools also take the
 // ability's arguments as JSON text (`argsJson`).
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -102,15 +104,19 @@ describe("passthrough step declarations and JSON text arguments (cinatra#3745)",
       expect(config.outward).toEqual({});
     });
 
-    it("declares passthroughStep only on the write tool", () => {
+    it("declares passthroughStep on the write tool and the list tool, and on no other", () => {
       const declared = [...registeredConfigs()]
         .filter(([, config]) => "passthroughStep" in config)
         .map(([name, config]) => [name, config.passthroughStep]);
-      expect(declared).toEqual([["wordpress_site_tool_write", "publishing"]]);
+      expect(Object.fromEntries(declared)).toEqual({
+        wordpress_site_tool_write: "publishing",
+        wordpress_site_tools_list: "read",
+      });
     });
 
-    it("declares \"read\" on no registration", () => {
-      for (const [, config] of registeredConfigs()) expect(config.passthroughStep).not.toBe("read");
+    it("declares \"read\" on the list tool only, which states that it acts on nothing outside", () => {
+      const reads = [...registeredConfigs()].filter(([, config]) => config.passthroughStep === "read");
+      expect(reads.map(([name, config]) => [name, config.outward])).toEqual([["wordpress_site_tools_list", "none"]]);
     });
   });
 
