@@ -272,7 +272,7 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
       ["that does not parse", rawLogin("https://not a host")],
       ["inside a longer text", `My blog ${rawLogin("https://example.com")}`],
       ["that the parser reads as a host and a port", rawLogin("https://example.com", "12#ab")],
-      ["with an encoded at-sign only", rawLogin("https://example.com").replace("@", "%40")],
+      ["with an encoded at-sign only", rawLogin("https://example.com").replace(/@/g, "%40")],
       ["in the path of another address", `https://example.org/${rawLogin("https://example.com")}`],
     ])("leaves a name out that holds a login %s", async (_label, name) => {
       expect(name).toMatch(/@|%40/);
