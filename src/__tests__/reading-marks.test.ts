@@ -34,13 +34,13 @@ describe("WordPress reading marks", () => {
 
   it("keeps the other declarations on the marked tools", () => {
     const configs = registeredConfigs();
-    for (const [name, label] of Object.entries({
-      wordpress_site_tool_call: "WordPress action performed",
-      wordpress_site_tools_list: "WordPress tools loaded",
-    })) {
+    for (const [name, label, step] of [
+      ["wordpress_site_tool_call", "WordPress action performed", undefined],
+      ["wordpress_site_tools_list", "WordPress tools loaded", "read"],
+    ] as const) {
       const config = configs.get(name)!;
       expect(config.outward).toBe("none");
-      expect(config).not.toHaveProperty("passthroughStep");
+      expect(config.passthroughStep).toBe(step);
       expect(config.chatStep).toStrictEqual({ label });
     }
   });
