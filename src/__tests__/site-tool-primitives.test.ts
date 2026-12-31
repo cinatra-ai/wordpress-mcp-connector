@@ -223,14 +223,21 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
       id: "wp-1", name: "Corporate blog", siteUrl: "https://blog.example.com", username: "editor",
       applicationPassword: "stored-secret", connectionId: "conn-1", ...over,
     });
-    // An address with a login, put together here: written out, it would read as a real one.
+    // Logins as a person may type them, raw: the parts are put together here,
+    // because a written-out address with a login would read as a real one. They
+    // never pass through URL, which would encode them before the connector does.
     const PASSWORD = "made-up";
-    const withLogin = (address: string) => {
-      const url = new URL(address);
-      url.username = "editor";
-      url.password = PASSWORD;
-      return url.href.replace(/\/$/, "");
-    };
+    const rawLogin = (address: string, password = PASSWORD, user = "editor") =>
+      address.replace("://", () => ["://", user, ":", password, "@"].join(""));
+    const RAW_PASSWORDS: Array<[string, string]> = [
+      ["a blank", "made up"],
+      ["a tab", "made\tup"],
+      ["a line break", "made\nup"],
+      ["encoded characters", "made%20up%40%2F"],
+      ["unencoded characters", "m\u00e4de<up>|^"],
+      ["several at-signs", "made@up@"],
+      ["a colon", "made:up"],
+    ];
     const withSites = (...rows: unknown[]) =>
       registerInvokerDeps({ listMcpInstances: () => rows } as unknown as Partial<WordPressConnectorDeps>);
 
@@ -243,18 +250,53 @@ describe("wordpress_site_tools_list — governed list primitive", () => {
     });
 
     it("keeps a path of the address and leaves a login in it out", async () => {
-      withSites(stored({ siteUrl: withLogin("https://example.com/blog") }));
+      withSites(stored({ siteUrl: rawLogin("https://example.com/blog") }));
       const result = (await call({ instanceId: "wp-1" })) as { site?: unknown };
       expect(result.site).toEqual({ name: "Corporate blog", siteUrl: "https://example.com/blog" });
       expect(JSON.stringify(result)).not.toContain(PASSWORD);
     });
 
-    it("leaves a login out of a name that is the address", async () => {
-      withSites(stored({ name: withLogin("http://localhost:8080"), siteUrl: withLogin("http://localhost:8080") }));
+    it.each(RAW_PASSWORDS)("leaves a login with %s out of the address and of a name that is the address", async (_label, password) => {
+      const raw = rawLogin("http://localhost:8080/blog", password);
+      expect(raw).toContain(password);
+      withSites(stored({ name: raw, siteUrl: raw }));
       expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
-        name: "http://localhost:8080", siteUrl: "http://localhost:8080",
+        name: "http://localhost:8080/blog", siteUrl: "http://localhost:8080/blog",
       });
     });
+
+    it.each([
+      ["without a scheme", rawLogin("://example.com").slice(3)],
+      ["without a scheme and with a blank", rawLogin("://example.com", "made up").slice(3)],
+      ["with a scheme that is not http", rawLogin("ftp://example.com")],
+      ["that does not parse", rawLogin("https://not a host")],
+      ["inside a longer text", `My blog ${rawLogin("https://example.com")}`],
+      ["that the parser reads as a host and a port", rawLogin("https://example.com", "12#ab")],
+      ["with an encoded at-sign only", rawLogin("https://example.com").replace("@", "%40")],
+      ["in the path of another address", `https://example.org/${rawLogin("https://example.com")}`],
+    ])("leaves a name out that holds a login %s", async (_label, name) => {
+      expect(name).toMatch(/@|%40/);
+      withSites(stored({ name }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
+        name: "", siteUrl: "https://blog.example.com",
+      });
+    });
+
+    it("drops a query of the address, where a login could stand too", async () => {
+      const raw = `https://example.com/blog?next=${rawLogin("https://example.org")}`;
+      withSites(stored({ name: raw, siteUrl: raw }));
+      expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toEqual({
+        name: "", siteUrl: "https://example.com/blog",
+      });
+    });
+
+    it.each(["News: the blog", "Caf\u00e9 @ Berlin", "Notes / drafts", "https://example.com/"])(
+      "returns the name %s as it is stored",
+      async (name) => {
+        withSites(stored({ name }));
+        expect(((await call({ instanceId: "wp-1" })) as { site?: unknown }).site).toMatchObject({ name });
+      },
+    );
 
     it.each(["not an address", "javascript:alert(1)"])("reads %s as no address", async (siteUrl) => {
       withSites(stored({ siteUrl }));

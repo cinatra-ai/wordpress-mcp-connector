@@ -481,26 +481,50 @@ async function callGuardedRead(input: SiteToolCallInput, row: SiteToolRow): Prom
   }
 }
 
+// An at-sign, as written or encoded.
+const AT_SIGN = /@|%40/i;
+
+// A stored address without its login, or null when the URL parser reads no http
+// or https address. The parser decides what the login is, never a pattern: it
+// also takes blanks, tabs and several at-signs in one. A query and a fragment
+// are dropped too, as on a save of the address. `clear` says that the parser
+// took every at-sign of the value as part of a login: one that stands elsewhere
+// can belong to a login that the parser read as something else.
+function withoutLogin(value: string): { address: string; clear: boolean } | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const clear = (url.username !== "" || url.password !== "") && !AT_SIGN.test(url.pathname + url.search + url.hash);
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  return { address: url.href.replace(/\/$/, ""), clear };
+}
+
+// The stored name of a site. It is the title the site reports, or the address
+// when there is none, so it can hold a login. An address with a login needs an
+// at-sign and a colon or a slash: a name without both is returned as stored.
+// Any other name is returned only as an address without its login, and is left
+// out ("") when the parser reads none or an at-sign stands outside the login:
+// it could still hold one, and the address beside it names the site.
+function nameWithoutLogin(name: string): string {
+  if (!AT_SIGN.test(name) || !/[:/\\]/.test(name)) return name;
+  const read = withoutLogin(name);
+  return read?.clear ? read.address : "";
+}
+
 // cinatra#7136: the site a listing belongs to, as the connector stores it: its
-// name and its address, so a flow step can record where a
-// post went. A login inside the address never leaves here, also not in a name
-// that is an address (a site saved without a name is named by its address). An
-// address that is no http or https address reads as "".
+// name and its address, so a flow step can record where a post went. Neither
+// carries a login. An address that is no http or https address reads as "".
 function siteOf(instanceId: string): { name: string; siteUrl: string } | undefined {
   const instance = listInstancesSorted().find((i) => i.id === instanceId);
   if (!instance) return undefined;
-  let siteUrl = "";
-  try {
-    const url = new URL(instance.siteUrl);
-    if (url.protocol === "https:" || url.protocol === "http:") {
-      url.username = "";
-      url.password = "";
-      siteUrl = url.href.replace(/\/$/, "");
-    }
-  } catch {
-    // Not an address: "" says so.
-  }
-  return { name: instance.name.replace(/\/\/[^/\s]*@/g, "//"), siteUrl };
+  return { name: nameWithoutLogin(instance.name), siteUrl: withoutLogin(instance.siteUrl)?.address ?? "" };
 }
 
 export function createWordPressPrimitiveHandlers() {
